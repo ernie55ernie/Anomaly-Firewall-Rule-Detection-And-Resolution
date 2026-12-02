@@ -680,11 +680,12 @@ class AnomalyResolver:
 		for (index_0, rule_0), (_, rule_1) in itertools.combinations(enumerate(rules_list), 2):
 			if rule_0.disjoint(rule_1):
 				continue
-			if rule_0.issubset(rule_1) or rule_1.issubset(rule_0):
+			later_inside_earlier = rule_1.issubset(rule_0)
+			if later_inside_earlier or rule_0.issubset(rule_1):
 				if rule_0.actions == rule_1.actions:
 					# A later rule inside rule_0 never matches, but rule_0 inside
 					# rule_1 may still be needed because of a rule in between.
-					if not rule_1.issubset(rule_0):
+					if not later_inside_earlier:
 						if index_0 not in rule_redundant:
 							rule_redundant[index_0] = self.redundant(rule_0,
 								rules_list[index_0 + 1:])
@@ -692,15 +693,13 @@ class AnomalyResolver:
 							continue
 					self.resolver_logger.info('Redundancy Anomaly\n\t%s\n\t%s', \
 						str(rule_0), str(rule_1))
-				else:
+				elif later_inside_earlier:
 					self.resolver_logger.info('Shadowing Anomaly\n\t%s\n\t%s', \
 						str(rule_0), str(rule_1))
 				continue
-			if not rule_0.disjoint(rule_1) and not rule_0.issubset(rule_1) and \
-				not rule_1.issubset(rule_0) and rule_0.actions != rule_1.actions:
+			if rule_0.actions != rule_1.actions:
 				self.resolver_logger.info('Correlation Anomaly\n\t%s\n\t%s', \
 					str(rule_0), str(rule_1))
-				continue
 	
 	def resolve_anomalies(self, old_rules_list):
 		'''Resolve source rules or copy a policy already in first-match order.'''

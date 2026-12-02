@@ -24,6 +24,12 @@ def first_match(rules, packet):
 	return None
 
 
+def detection_reports(test, resolver, rules):
+	with test.assertLogs(resolver.resolver_logger, 'INFO') as logs:
+		resolver.detect_anomalies(rules)
+	return [record.getMessage() for record in logs.records if ' Anomaly\n' in record.getMessage()]
+
+
 def address(number):
 	return '.'.join(str(number >> shift & 255) for shift in (24, 16, 8, 0))
 
@@ -789,7 +795,7 @@ class ParserTests(unittest.TestCase):
 
 	def test_address_free_icmpv6_rule_is_detected_and_resolved_as_ipv6(self):
 		# The ICMPv6 rule matches IPv6 packets only, so it doesn't overlap the
-		# IPv4 ICMP rule, but a later ICMPv6 rule shadows it.
+		# IPv4 ICMP rule. It shadows the later ICMPv6 rule.
 		resolver = AnomalyResolver(log_level='CRITICAL')
 		# Look the list up when cleaning up: assertLogs below puts a copy of it
 		# back on the logger, so clearing the list seen now would leave the
@@ -997,6 +1003,21 @@ class DetectionTests(unittest.TestCase):
 		self.assertEqual(self.redundancies([subnet, everyone, host]),
 			[[str(subnet), str(host)]])
 
+	def test_shadowing_requires_the_earlier_rule_to_contain_the_later_rule(self):
+		host = Rule(nw_src='192.0.2.1', tp_dst='80', actions='DENY')
+		subnet = Rule(nw_src='192.0.2.0/24', tp_dst='80', actions='ALLOW')
+		self.assertEqual(detection_reports(self, self.resolver, [subnet, host]),
+			['Shadowing Anomaly\n\t%s\n\t%s' % (subnet, host)])
+		self.assertEqual(detection_reports(self, self.resolver, [host, subnet]), [])
+
+	def test_earlier_rule_shadows_a_rule_with_equal_criteria_and_a_different_action(self):
+		allow = Rule(nw_src='192.0.2.1', tp_dst='80', actions='ALLOW')
+		deny = Rule(nw_src='192.0.2.1', tp_dst='80', actions='DENY')
+		for earlier, later in ((allow, deny), (deny, allow)):
+			with self.subTest(earlier_action=earlier.actions):
+				self.assertEqual(detection_reports(self, self.resolver, [earlier, later]),
+					['Shadowing Anomaly\n\t%s\n\t%s' % (earlier, later)])
+
 
 class ResolveTests(unittest.TestCase):
 	# insert() never builds a list with two rules covering the same packets, but
@@ -1102,10 +1123,12 @@ class ReadmeTests(unittest.TestCase):
 		with open(os.path.join(root, 'README.md'), encoding='utf-8') as handle:
 			example = handle.read().split('After anomaly resolving')[1].split('```')[1]
 		resolver = AnomalyResolver(log_level='CRITICAL')
-		self.addCleanup(resolver.resolver_logger.handlers.clear)
+		self.addCleanup(lambda: resolver.resolver_logger.handlers.clear())
 		rules = SimpleRuleParser(os.path.join(root, 'rules', 'example_rules_1')).rules
+		resolved = resolver.resolve_anomalies(rules)
 		self.assertEqual([line.strip() for line in example.splitlines() if line.strip()],
-			[str(rule) for rule in resolver.resolve_anomalies(rules)])
+			[str(rule) for rule in resolved])
+		self.assertEqual(detection_reports(self, resolver, resolved), [])
 
 
 class ConflictResolutionTests(unittest.TestCase):
@@ -1833,21 +1856,18 @@ class SwitchAndVlanTests(unittest.TestCase):
 				self.assertEqual(list(self.decisions(rules, packets).values()), ['ALLOW', 'DENY'])
 
 	def test_detection_and_resolution_agree_across_switches(self):
-		# Detection compares the rules as written. Resolution decides from
-		# the same rules, so a host for switch 1 inside a subnet for 'all' is
-		# nested for both, and a host for 'all' against a subnet for switch 1
-		# is a correlation for both, resolved to DENY.
+		# The earlier host for switch 1 is a valid exception to a subnet for
+		# 'all'. A host for 'all' against a subnet for switch 1 correlates,
+		# and the resolver denies their overlap.
 		host = Rule.range_bounds('ip', '10.0.0.1')[0]
-		cases = [('1', 'all', 'Shadowing Anomaly', 'ALLOW'),
+		cases = [('1', 'all', None, 'ALLOW'),
 			('all', '1', 'Correlation Anomaly', 'DENY')]
 		for host_switch, subnet_switch, anomaly, decision in cases:
 			with self.subTest(host_switch=host_switch):
 				rules = [Rule(switch=host_switch, nw_src='10.0.0.1', actions='ALLOW'),
 					Rule(switch=subnet_switch, nw_src='10.0.0.0/24', actions='DENY')]
-				with self.assertLogs(self.resolver.resolver_logger, 'INFO') as logs:
-					self.resolver.detect_anomalies(rules)
-				self.assertIn('%s\n\t%s\n\t%s' % (anomaly, rules[0], rules[1]),
-					[record.getMessage() for record in logs.records])
+				expected = ['%s\n\t%s\n\t%s' % (anomaly, *rules)] if anomaly else []
+				self.assertEqual(detection_reports(self, self.resolver, rules), expected)
 				self.assertEqual(self.decisions(rules, [('1', 'all', host, 80)]),
 					{('1', 'all', host, 80): decision})
 
@@ -1919,13 +1939,12 @@ class SwitchAndVlanTests(unittest.TestCase):
 						for rule in resolved), collections.Counter((getattr(rule, field), rule.nw_src)
 						for rule in rules), 'each rule is kept with its own ' + field)
 
-	def test_detection_reports_an_overlap_with_a_rule_for_all(self):
+	def test_rule_for_all_shadows_a_later_switch_specific_rule(self):
 		host = Rule(switch='1', nw_src='10.0.0.1', tp_dst='80', actions='DENY')
 		subnet = Rule(nw_src='10.0.0.0/24', tp_dst='80', actions='ALLOW')
-		with self.assertLogs(self.resolver.resolver_logger, 'INFO') as logs:
-			self.resolver.detect_anomalies([host, subnet])
-		self.assertIn('Shadowing Anomaly\n\t%s\n\t%s' % (host, subnet),
-			[record.getMessage() for record in logs.records])
+		self.assertEqual(detection_reports(self, self.resolver, [subnet, host]),
+			['Shadowing Anomaly\n\t%s\n\t%s' % (subnet, host)])
+		self.assertEqual(detection_reports(self, self.resolver, [host, subnet]), [])
 
 	def test_redundancy_removal_compares_switches(self):
 		# A rule for one switch inside a later rule for 'all' with the same
@@ -2189,18 +2208,15 @@ class LinkLayerAndIpv6Tests(unittest.TestCase):
 			Rule.contiguous('10.0.0.1', '::1', attribute='ipv6_src')
 
 	def test_detection_and_resolution_agree_on_ipv6_ranges(self):
-		# A host inside a /32 is shadowing for detection and keeps the host's
-		# action; a host for every port against the /32 for one port is a
-		# correlation for both, resolved to DENY where they meet.
-		cases = [('*', '*', 'Shadowing Anomaly', 'ALLOW'), ('*', '80', 'Correlation Anomaly', 'DENY')]
+		# An earlier host inside a /32 keeps its action. A host for every port
+		# against the /32 for one port correlates and their overlap is denied.
+		cases = [('*', '*', None, 'ALLOW'), ('*', '80', 'Correlation Anomaly', 'DENY')]
 		for host_port, network_port, anomaly, decision in cases:
 			with self.subTest(network_port=network_port):
 				rules = [Rule(dl_type='IPv6', ipv6_src='2001:db8::1', tp_dst=host_port, actions='ALLOW'),
 					Rule(dl_type='IPv6', ipv6_src='2001:db8::/32', tp_dst=network_port, actions='DENY')]
-				with self.assertLogs(self.resolver.resolver_logger, 'INFO') as logs:
-					self.resolver.detect_anomalies(rules)
-				self.assertIn('%s\n\t%s\n\t%s' % (anomaly, rules[0], rules[1]),
-					[record.getMessage() for record in logs.records])
+				expected = ['%s\n\t%s\n\t%s' % (anomaly, *rules)] if anomaly else []
+				self.assertEqual(detection_reports(self, self.resolver, rules), expected)
 				resolved = self.resolver.resolve_anomalies(rules)
 				packet = Rule(dl_type='IPv6', ipv6_src='2001:db8::1', tp_dst='80')
 				self.assertEqual(first_match(resolved, packet), decision)
@@ -2413,15 +2429,15 @@ class IcmpPortTests(unittest.TestCase):
 			'4. <IN, ICMPv6, ANY, ANY, ANY, *, ACCEPT>',
 			'5. <IN, TCP, 10.0.0.0/24, ANY, ANY, 80-90, REJECT>',
 			'6. <IN, TCP, 10.0.0.0/24, ANY, ANY, 85-100, ACCEPT>')
-		icmp_host, icmp_subnet, icmp_everyone, icmpv6, tcp_deny, tcp_allow = rules
+		_, icmp_subnet, icmp_everyone, _, tcp_deny, tcp_allow = rules
 		self.assertNoIcmpPorts(rules)
 		self.assertEqual((tcp_deny.tp_dst, tcp_allow.tp_dst), ('80-90', '85-100'))
-		# The host is inside the subnet with the other action; the TCP rules
-		# overlap on ports 85-90; the ICMPv6 rule overlaps no IPv4 rule.
-		reports = self.anomalies(rules)
-		self.assertIn('Shadowing Anomaly\n\t%s\n\t%s' % (icmp_host, icmp_subnet), reports)
-		self.assertIn('Correlation Anomaly\n\t%s\n\t%s' % (tcp_deny, tcp_allow), reports)
-		self.assertFalse([report for report in reports if str(icmpv6) in report])
+		# The earlier host is a valid exception, the later deny makes the
+		# subnet redundant, and the TCP rules correlate on ports 85-90.
+		self.assertEqual(self.anomalies(rules), [
+			'Redundancy Anomaly\n\t%s\n\t%s' % (icmp_subnet, icmp_everyone),
+			'Correlation Anomaly\n\t%s\n\t%s' % (tcp_deny, tcp_allow),
+		])
 		resolved = self.resolver.resolve_anomalies(rules)
 		self.assertNoIcmpPorts(resolved)
 		self.assertTrue(any(rule.nw_proto == 'TCP' and rule.tp_dst != '*' for rule in resolved))
@@ -2456,7 +2472,9 @@ class IcmpPortTests(unittest.TestCase):
 		host = Rule(dl_type='IPv6', nw_proto='ICMPv6', ipv6_src='2001:db8::1', actions='ALLOW')
 		network = Rule(dl_type='IPv6', nw_proto='ICMPv6', ipv6_src='2001:db8::/32', tp_src='0-65535',
 			tp_dst='ANY', actions='DENY')
-		self.assertIn('Shadowing Anomaly\n\t%s\n\t%s' % (host, network), self.anomalies([host, network]))
+		self.assertEqual(self.anomalies([host, network]), [])
+		self.assertEqual(self.anomalies([network, host]),
+			['Shadowing Anomaly\n\t%s\n\t%s' % (network, host)])
 		resolved = self.resolver.resolve_anomalies([host, network])
 		self.assertNoIcmpPorts(resolved)
 		for source, decision in [('2001:db8::1', 'ALLOW'), ('2001:db8::2', 'DENY'), ('2001:db9::1', None)]:

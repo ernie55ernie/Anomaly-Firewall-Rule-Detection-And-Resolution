@@ -1,4 +1,5 @@
 import collections
+import ctypes
 import itertools
 import json
 import os
@@ -585,6 +586,27 @@ class OrderedMergeTests(unittest.TestCase):
 				expected = [rule.__repr__('detail') for rule in rules]
 				self.assertEqual([rule.__repr__('detail') for rule in self.merge(rules)], expected)
 
+	def test_merge_preserves_rule_subclasses(self):
+		class TaggedRule(Rule):
+			_fields_ = [('tag', ctypes.c_int)]
+
+		first = TaggedRule(nw_src='192.0.2.1', tp_dst='80', actions='ALLOW')
+		second = TaggedRule(nw_src='192.0.2.1', tp_dst='81', actions='ALLOW')
+		first.tag, second.tag = 1, 2
+		ordinary = Rule(nw_src='192.0.2.1', tp_dst='80', actions='ALLOW')
+		packets = [Rule(nw_src=source, tp_dst=port) for source, port in [
+			('192.0.2.1', '80'), ('192.0.2.1', '81'), ('192.0.2.2', '80'),
+		]]
+		for rules in ((first, second), (ordinary, second), (second, ordinary)):
+			with self.subTest(rule_types=[type(rule).__name__ for rule in rules]):
+				merged = self.merge(rules)
+				self.assertEqual(len(merged), 2)
+				for actual, expected in zip(merged, rules):
+					self.assertIs(actual, expected)
+				self.assertEqual((first.tag, second.tag), (1, 2))
+				self.assertEqual([first_match(merged, packet) for packet in packets],
+					['ALLOW', 'ALLOW', None])
+
 	def test_first_match_is_preserved_across_an_address_and_port_grid(self):
 		rules = [Rule(nw_src=source, tp_dst=ports, actions=action) for source, ports, action in [
 			('10.0.0.1', '80-81', 'ALLOW'), ('10.0.0.2', '80-81', 'ALLOW'),
@@ -612,6 +634,25 @@ class OrderedMergeTests(unittest.TestCase):
 			self.resolver.merge_contiguous_rules(rules)
 
 		self.assertEqual(positions, [[1, 2, 3, 4], [1, 2, 3]])
+
+	def test_merge_accepts_an_existing_construct_rule_tree_override(self):
+		plot_arguments = []
+
+		class CustomResolver(AnomalyResolver):
+			def construct_rule_tree(self, rule_list, plot=True):
+				plot_arguments.append(plot)
+				super().construct_rule_tree(rule_list, plot=plot)
+
+		resolver = CustomResolver(log_level='CRITICAL')
+		self.addCleanup(resolver.resolver_logger.handlers.clear)
+		rules = [Rule(tp_dst='80', actions='ALLOW'), Rule(tp_dst='81', actions='ALLOW')]
+		with mock.patch.object(resolver, 'plot_firewall_rule_tree') as plot:
+			merged = resolver.merge_contiguous_rules(rules)
+
+		self.assertEqual(plot_arguments, [False, False])
+		self.assertEqual(plot.call_count, 2)
+		self.assertEqual([rule.tp_dst for rule in merged], ['80-81'])
+		self.assertEqual(list(nx.get_node_attributes(resolver.tree, 'rule_positions').values()), [[1]])
 
 
 class ParserTests(unittest.TestCase):

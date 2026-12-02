@@ -1030,15 +1030,18 @@ class AnomalyResolver:
 				rule = joined
 			merged_rules.append(rule)
 
-		self.construct_rule_tree(original_rules, plot=False, record_rule_positions=True)
-		self.plot_firewall_rule_tree(file_name = rule_tree_path)
-		self.construct_rule_tree(merged_rules, plot=False, record_rule_positions=True)
-		self.plot_firewall_rule_tree(file_name = merged_tree_path)
+		for rules, path in ((original_rules, rule_tree_path), (merged_rules, merged_tree_path)):
+			self.construct_rule_tree(rules, plot=False)
+			self.tree.graph['show_rule_positions'] = True
+			self.plot_firewall_rule_tree(file_name = path)
 		return merged_rules
 
 	@staticmethod
 	def _merge_rule_pair(first, second):
 		'''Join adjacent rules with a common action and one mergeable range.'''
+		# A subclass may add match fields or change how a rule matches.
+		if type(first) is not Rule or type(second) is not Rule:
+			return None
 		if first.actions != second.actions:
 			return None
 		range_fields = first.find_attribute_set(second)
@@ -1071,7 +1074,7 @@ class AnomalyResolver:
 		setattr(joined, field, Rule.bounds_range(kind, start, end))
 		return joined
 		
-	def construct_rule_tree(self, rule_list, plot=True, *, record_rule_positions=False):
+	def construct_rule_tree(self, rule_list, plot=True):
 		'''
 		'''
 		self.attr_dict = {key: 0 for key in self.attr_list}
@@ -1082,7 +1085,8 @@ class AnomalyResolver:
 		self.tree.add_node(root_node, attr = attr)
 		for position, rule in enumerate(rule_list, start=1):
 			leaf = self.tree_insert(root_node, rule)
-			if record_rule_positions:
+			# Existing tree_insert overrides may omit the leaf return value.
+			if leaf in self.tree:
 				self.tree.nodes[leaf].setdefault('rule_positions', []).append(position)
 		if plot:
 			self.plot_firewall_rule_tree()
@@ -1114,8 +1118,9 @@ class AnomalyResolver:
 		tree = self.tree
 		pos = hierarchy_pos(tree)
 		labels = {node: node for node in tree}
-		for node, positions in nx.get_node_attributes(tree, 'rule_positions').items():
-			labels[node] = ', '.join(f'#{position}' for position in positions)
+		if tree.graph.get('show_rule_positions'):
+			for node, positions in nx.get_node_attributes(tree, 'rule_positions').items():
+				labels[node] = ', '.join(f'#{position}' for position in positions)
 		nx.draw(tree, pos, labels=labels, with_labels = True)
 		nx.draw_networkx_edge_labels(tree, 
 			pos, 
@@ -1163,6 +1168,7 @@ class AnomalyResolver:
 		# This tree operation preserves the set of reachable actions. Ordered
 		# policies are merged by merge_contiguous_rules before tree construction.
 		tree = self.tree
+		tree.graph.pop('show_rule_positions', None)
 		edges = tree.edges()
 		attribute = tree.nodes[n]['attr']
 		for e in tree.edges([n]):

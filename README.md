@@ -120,7 +120,7 @@ After anomaly resolving, the list is free from anomalies as the paper defines th
         <IN, UDP, 129.110.96.117, *, 129.110.96.0/24, 22, DENY>
         <OUT, UDP, *, *, *, *, DENY>
 ```
-Running `--detect` on this list still reports two "Shadowing Anomaly" entries: the first and second rules, for host `129.110.96.117`, each come before the matching broader `129.110.96.0/24` rule, with a different action. A specific rule placed before a broader one like this is what the paper calls a generalization, which is not an anomaly. `--detect` reports it as shadowing because it doesn't yet take rule order into account (see [Known Issues](#known-issues)).
+Detection reports no anomalies for this resolved list. The rules for host `129.110.96.117` come before the matching broader `129.110.96.0/24` rules, so the host rules take effect first. The paper calls this arrangement a generalization.
 
 Rules built in code can also name a switch or a VLAN. The rules file has neither, so parsed rules apply to `all`. As in Ryu, a rule for `all` applies on every switch and for every VLAN. So it overlaps a rule for one switch, and the rule for one switch is the more specific of the two. Resolution can't split a rule for `all` into one switch and the rest. Instead it resolves each switch and VLAN that some rule names separately, with working copies of the rules for `all` narrowed to it, and then the rules for `all` for the switches and VLANs that no rule names. The copies only place the pieces: each piece's action still comes from the original rules, with the switch and VLAN they were written for. The output lists the more specific rules first. Every named switch and VLAN gets a copy of the rules for `all`, so the number of resolved rules can multiply (see [Known Issues](#known-issues)).
 
@@ -169,7 +169,7 @@ None are open. Fixed since the audit:
 - [#10](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/10) (High): port and address checks compare the first and last value of each range instead of building sets of values, where `*` meant 65,536 ports. Building the rule tree reads each edge directly instead of copying every edge at each step. On rules like those in the issue, detecting anomalies in 100 rules takes about 0.06 s instead of 16 s, and building the tree for 400 rules about 0.02 s instead of 15 s.
 
 ### Medium
-- `detect_anomalies` ignores rule order. A specific rule placed before a general one is reported as shadowing, although the paper calls that generalization, not an anomaly. The function also returns nothing.
+- `detect_anomalies` reports its findings only through logs.
 - The parser ignores text after `>`, so a second rule on the same line is lost.
 - Plots can show equivalent ranges as separate branches when their labels differ, such as `x.x.x.0/24` and `x.x.x.0-x.x.x.255`.
 - Resolution copies every rule for `all`, and every rule for any MAC address, into each switch, VLAN and MAC address that some rule names, even rules that overlap nothing specific to it. `example_rules_1` plus 10 switch-specific and 10 VLAN-specific host rules resolves to 511 rules in 2.2 s ([#33](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/33)).

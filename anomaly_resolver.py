@@ -916,10 +916,48 @@ class AnomalyResolver:
 		return False
 
 
+	def _uses_default_insertion_hooks(self):
+		return (getattr(self.insert, '__func__', None) is AnomalyResolver._default_insert
+			and getattr(self.resolve, '__func__', None) is AnomalyResolver._default_resolve
+			and getattr(self.split, '__func__', None) is AnomalyResolver._default_split)
+
+	def _run_insertions(self, steps):
+		# Finish each requested operation before resuming its parent.
+		operations = {'insert': self._insert_steps, 'resolve': self._resolve_steps,
+			'split': self._split_steps}
+		stack = [steps]
+		result = None
+		while stack:
+			try:
+				operation, args = stack[-1].send(result)
+			except StopIteration as completed:
+				stack.pop()
+				result = completed.value
+			else:
+				stack.append(operations[operation](*args))
+				result = None
+		return result
+
 	def insert(self, r, new_rules_list):
 		'''
 		Insert the rule r into new_rules_list
 		'''
+		steps = self._insert_steps(r, new_rules_list)
+		if self._uses_default_insertion_hooks():
+			self._run_insertions(steps)
+			return
+
+		# Invoke custom hooks after the generator suspends to keep the
+		# synchronous call depth of the public methods.
+		inserted = None
+		while True:
+			try:
+				operation, args = steps.send(inserted)
+			except StopIteration:
+				return
+			inserted = getattr(self, operation)(*args)
+
+	def _insert_steps(self, r, new_rules_list):
 		has_inner = False
 		if not new_rules_list:
 			new_rules_list.append(r)
@@ -928,7 +966,7 @@ class AnomalyResolver:
 			for subset_rule in new_rules_list:
 
 				if not r.disjoint(subset_rule):
-					inserted = self.resolve(r, subset_rule, new_rules_list)
+					inserted = yield 'resolve', (r, subset_rule, new_rules_list)
 					if inserted:
 						break
 					# resolve() passes over subset_rule only when it lies inside r.
@@ -941,6 +979,18 @@ class AnomalyResolver:
 		'''
 		Resolve anomalies between two rules r and s
 		'''
+		steps = self._resolve_steps(rule, subset_rule, new_rules_list)
+		if self._uses_default_insertion_hooks():
+			return self._run_insertions(steps)
+
+		while True:
+			try:
+				operation, args = next(steps)
+			except StopIteration as completed:
+				return completed.value
+			getattr(self, operation)(*args)
+
+	def _resolve_steps(self, rule, subset_rule, new_rules_list):
 		# Actions are decided afterwards by set_actions(), from the original
 		# rules each piece records, so here only the placement of the pieces
 		# and those records matter.
@@ -965,10 +1015,10 @@ class AnomalyResolver:
 		attribute_set = rule.find_attribute_set(subset_rule)
 
 		for attribute in attribute_set:
-			self.split(rule, subset_rule, attribute, new_rules_list)
+			yield 'split', (rule, subset_rule, attribute, new_rules_list)
 		# What is left of both rules is their common part.
 		subset_rule._origins |= rule._origins
-		self.insert(subset_rule, new_rules_list)
+		yield 'insert', (subset_rule, new_rules_list)
 		return True
 
 	@staticmethod
@@ -987,6 +1037,14 @@ class AnomalyResolver:
 		'''
 		Split overlapping rules r and s based on attribute a
 		'''
+		steps = self._split_steps(rule, subset_rule, attribute, new_rules_list)
+		if self._uses_default_insertion_hooks():
+			self._run_insertions(steps)
+		else:
+			for operation, args in steps:
+				getattr(self, operation)(*args)
+
+	def _split_steps(self, rule, subset_rule, attribute, new_rules_list):
 		self.resolver_logger.info('Overlapping rule %s, %s' % (str(rule), str(subset_rule)))
 		# Integer bounds, rather than get_attribute_range's list of every port.
 		kind = {'nw_src': 'ip', 'nw_dst': 'ip', 'ipv6_src': 'ipv6', 'ipv6_dst': 'ipv6'}.get(
@@ -1005,27 +1063,33 @@ class AnomalyResolver:
 			copy_rule.set_fields(subset_rule)
 			copy_rule._origins = subset_rule._origins
 			copy_rule.set_attribute_range(attribute, left, common_start, -1)
-			self.insert(copy_rule, new_rules_list)
+			yield 'insert', (copy_rule, new_rules_list)
 		elif rule_start < subset_rule_start:
 			copy_rule = Rule()
 			copy_rule.set_fields(rule)
 			copy_rule._origins = rule._origins
 			copy_rule.set_attribute_range(attribute, left, common_start, -1)
-			self.insert(copy_rule, new_rules_list)
+			yield 'insert', (copy_rule, new_rules_list)
 		if rule_end > subset_rule_end:
 			copy_rule = Rule()
 			copy_rule.set_fields(rule)
 			copy_rule._origins = rule._origins
 			copy_rule.set_attribute_range(attribute, common_end, right, 1)
-			self.insert(copy_rule, new_rules_list)
+			yield 'insert', (copy_rule, new_rules_list)
 		elif rule_end < subset_rule_end:
 			copy_rule = Rule()
 			copy_rule.set_fields(subset_rule)
 			copy_rule._origins = subset_rule._origins
 			copy_rule.set_attribute_range(attribute, common_end, right, 1)
-			self.insert(copy_rule, new_rules_list)
+			yield 'insert', (copy_rule, new_rules_list)
 		rule.set_attribute_range(attribute, common_start, common_end, 0)
 		subset_rule.set_attribute_range(attribute, common_start, common_end, 0)
+
+	# Save the original wrappers so replacing a method on the class still
+	# dispatches to the replacement.
+	_default_insert = insert
+	_default_resolve = resolve
+	_default_split = split
 	
 	def merge_contiguous_rules(self, rule_list, *, rule_tree_path = DEFAULT_RULE_TREE_PATH,
 			merged_tree_path = DEFAULT_MERGED_TREE_PATH):

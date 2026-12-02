@@ -76,7 +76,9 @@ This algorithm resolves the anomalies as follows:
 - *correlation anomaly*: Break down the rules into disjoint parts and insert them into the list. Of the part that is common to the correlated rules, keep the one with the reject action.
 - *redundancy anomaly*: Remove the redundant rule.
 
-In general, each packet is decided by the original rules that match it. A rule that lies strictly inside another matching rule wins over it, and among the rules left, which overlap without nesting, reject wins. The order of the input rules doesn't affect these decisions.
+In general, each packet is decided by the original rules that match it. A rule that lies strictly inside another matching rule wins over it, and among the rules left, which overlap without nesting, reject wins. The order of the source rules doesn't affect these decisions.
+
+In Python, `resolve_anomalies()` returns a list-compatible `ResolvedPolicy` in first-match order. Passing it back to `resolve_anomalies()` or calling `policy.copy()` returns a new `ResolvedPolicy` with the same `Rule` objects, order, and actions. To resolve the entries as source rules, pass `list(policy)` or another plain iterable. To preserve first-match decisions when reusing detached rules, pass `ResolvedPolicy(rules)`.
 
 ## Illustrative Example of the Resolve Algorithm
 

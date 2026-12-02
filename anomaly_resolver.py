@@ -619,6 +619,15 @@ class Rule(ctypes.Structure):
 			return Rule.iprange2str(IPRange(IPAddress(start, 6), IPAddress(end, 6)))
 		return Rule.portrange2str(range(start, end + 1))
 
+
+class ResolvedPolicy(list):
+	'''A list of rules whose actions are applied in first-match order.'''
+
+	def copy(self):
+		'''Return a shallow copy that retains first-match semantics.'''
+		return ResolvedPolicy(self)
+
+
 class AnomalyResolver:
 
 	# Every match field appears before the action and the terminal node.
@@ -693,9 +702,10 @@ class AnomalyResolver:
 				continue
 	
 	def resolve_anomalies(self, old_rules_list):
-		'''
-		Resolve anomalies in firewall rules file
-		'''
+		'''Resolve source rules or copy a policy already in first-match order.'''
+		if isinstance(old_rules_list, ResolvedPolicy):
+			return old_rules_list.copy()
+
 		# Read the rules before anything else: an iterator can be read only
 		# once, and pieces record original rules by their index in this list.
 		old_rules_list = list(old_rules_list)
@@ -737,7 +747,7 @@ class AnomalyResolver:
 		self.resolver_logger.info('New rules list:\n\t' + \
 			'\n\t'.join(map(str, new_rules_list)))
 		self.resolver_logger.info('Finish anomalies resolving')
-		return new_rules_list
+		return ResolvedPolicy(new_rules_list)
 
 	@staticmethod
 	def applies(rule, scope):

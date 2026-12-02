@@ -14,7 +14,7 @@ import networkx as nx
 from netaddr import IPRange, IPSet
 
 import anomaly_resolver
-from anomaly_resolver import AnomalyResolver, Rule, SimpleRuleParser
+from anomaly_resolver import AnomalyResolver, ResolvedPolicy, Rule, SimpleRuleParser
 
 
 def first_match(rules, packet):
@@ -1265,6 +1265,57 @@ class ConflictResolutionTests(unittest.TestCase):
 					self.fail('%s gives %s instead of %s for %s -> %s' % (
 						dict((key, packet_values[key][index]) for key, index in zip(packet_values, indexes)),
 						got, decisions[matching_originals], originals, resolved))
+
+
+class ResolvedPolicyTests(unittest.TestCase):
+	def setUp(self):
+		self.resolver = AnomalyResolver(log_level='CRITICAL')
+		self.addCleanup(self.resolver.resolver_logger.handlers.clear)
+
+	def test_scoped_policy_keeps_first_match_decisions_on_replay(self):
+		rules = [
+			Rule(tp_src='1-2', tp_dst='2', actions='DENY'),
+			Rule(switch='2', vlan='1', tp_src='1', tp_dst='2', actions='ALLOW'),
+			Rule(vlan='1', tp_src='1-3', tp_dst='1-4', actions='ALLOW'),
+			Rule(vlan='1', tp_src='1', tp_dst='1-3', actions='DENY'),
+		]
+		packets = [Rule(switch='2', vlan='1', tp_src='1', tp_dst=port)
+			for port in ('2', '1', '5')]
+
+		resolved = self.resolver.resolve_anomalies(rules)
+		before = [rule.__repr__('detail') for rule in resolved]
+		replayed = self.resolver.resolve_anomalies(resolved)
+
+		self.assertIsInstance(resolved, ResolvedPolicy)
+		self.assertIsInstance(replayed, ResolvedPolicy)
+		self.assertIsNot(replayed, resolved)
+		for policy in (resolved, replayed):
+			self.assertEqual([rule.__repr__('detail') for rule in policy], before)
+			self.assertEqual([first_match(policy, packet) for packet in packets],
+				['ALLOW', 'DENY', None])
+
+	def test_plain_and_resolved_inputs_use_their_respective_precedence(self):
+		ordered = ResolvedPolicy(iter([Rule(actions='DENY'),
+			Rule(tp_dst='80', actions='ALLOW')]))
+		packet = Rule(tp_dst='80')
+
+		self.assertEqual(first_match(self.resolver.resolve_anomalies(ordered), packet), 'DENY')
+		self.assertEqual(first_match(self.resolver.resolve_anomalies(list(ordered)), packet), 'ALLOW')
+
+	def test_copy_preserves_policy_type_and_rule_instances(self):
+		deny = Rule(actions='DENY')
+		allow = Rule(tp_dst='80', actions='ALLOW')
+		policy = ResolvedPolicy([deny, allow])
+		copied = policy.copy()
+
+		self.assertIsInstance(copied, list)
+		self.assertIsInstance(copied, ResolvedPolicy)
+		self.assertIsNot(copied, policy)
+		self.assertEqual(len(copied), 2)
+		self.assertIs(copied[0], deny)
+		self.assertIs(copied[1], allow)
+		copied.pop(0)
+		self.assertIs(policy[0], deny)
 
 
 class OriginTests(unittest.TestCase):

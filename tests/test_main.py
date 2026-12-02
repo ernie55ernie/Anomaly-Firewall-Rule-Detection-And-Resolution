@@ -71,6 +71,24 @@ class MergeCommandTests(unittest.TestCase):
 				self.assertEqual(policy.read_bytes(), self.POLICY)
 				self.assertEqual(list(plot_dir.iterdir()), [plot])
 
+	def test_merge_rejects_a_file_as_the_plot_directory(self):
+		with TemporaryDirectory() as directory:
+			root = Path(directory)
+			policy = root / 'rules'
+			policy.write_bytes(self.POLICY)
+			plot_file = root / 'plots'
+			plot_file.write_bytes(b'existing file')
+
+			result = self.run_merge(directory, policy, '--plot-dir', str(plot_file))
+
+			self.assertEqual(result.returncode, 2, result.stderr)
+			self.assertIn('--plot-dir must be a directory', result.stderr)
+			self.assertIn(str(plot_file), result.stderr)
+			self.assertNotIn('Traceback', result.stderr)
+			self.assertEqual(policy.read_bytes(), self.POLICY)
+			self.assertEqual(plot_file.read_bytes(), b'existing file')
+			self.assertEqual(set(root.iterdir()), {policy, plot_file})
+
 	def test_merge_writes_both_pngs_to_the_selected_directory(self):
 		with TemporaryDirectory() as directory:
 			policy = Path(directory) / 'rules'

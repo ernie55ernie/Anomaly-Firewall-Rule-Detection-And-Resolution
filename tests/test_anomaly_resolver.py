@@ -676,6 +676,31 @@ class OrderedMergeTests(unittest.TestCase):
 
 				self.assertEqual(plotted_paths, [expected, expected])
 
+	def test_both_plots_distinguish_none_and_text_scope_labels(self):
+		rules = [Rule(switch=value, vlan=value, actions='ALLOW') for value in (None, 'None')]
+		fields = ('switch', 'vlan')
+		plotted_labels = []
+		draw_edge_labels = nx.draw_networkx_edge_labels
+
+		def capture_labels(graph, *args, **kwargs):
+			artists = draw_edge_labels(graph, *args, **kwargs)
+			plotted_labels.append({
+				(graph.nodes[edge[0]]['attr'], graph.edges[edge]['range']): artist.get_text()
+				for edge, artist in artists.items() if graph.nodes[edge[0]]['attr'] in fields
+			})
+			return artists
+
+		with tempfile.TemporaryDirectory() as directory:
+			with mock.patch.object(nx, 'draw_networkx_edge_labels', side_effect=capture_labels):
+				self.resolver.merge_contiguous_rules(
+					rules,
+					rule_tree_path=os.path.join(directory, 'rules.png'),
+					merged_tree_path=os.path.join(directory, 'merged.png'),
+				)
+
+		expected = {(field, value): repr(value) for field in fields for value in (None, 'None')}
+		self.assertEqual(plotted_labels, [expected, expected])
+
 	def test_merge_accepts_an_existing_construct_rule_tree_override(self):
 		plot_arguments = []
 

@@ -1125,10 +1125,11 @@ class AnomalyResolver:
 			for node, positions in nx.get_node_attributes(tree, 'rule_positions').items():
 				labels[node] = ', '.join(f'#{position}' for position in positions)
 		nx.draw(tree, pos, labels=labels, with_labels = True)
-		nx.draw_networkx_edge_labels(tree, 
-			pos, 
-			rotate = False,
-			edge_labels = nx.get_edge_attributes(tree, 'range'))
+		edge_labels = nx.get_edge_attributes(tree, 'range')
+		for edge, value in edge_labels.items():
+			if tree.nodes[edge[0]].get('attr') in ('switch', 'vlan'):
+				edge_labels[edge] = repr(value)
+		nx.draw_networkx_edge_labels(tree, pos, rotate=False, edge_labels=edge_labels)
 		figure.savefig(file_name)
 		plt.close(figure)
 

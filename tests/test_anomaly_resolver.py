@@ -1,4 +1,5 @@
 import collections
+import ctypes
 import itertools
 import json
 import os
@@ -537,6 +538,121 @@ class MergeTests(unittest.TestCase):
 			merged_cases += len(self.paths()) < paths_before
 			self.assertEqual(reachable(), before)
 		self.assertGreater(merged_cases, 5)
+
+
+class OrderedMergeTests(unittest.TestCase):
+
+	def setUp(self):
+		self.resolver = AnomalyResolver(log_level='CRITICAL')
+		self.addCleanup(self.resolver.resolver_logger.handlers.clear)
+
+	def merge(self, rules):
+		with mock.patch.object(self.resolver, 'plot_firewall_rule_tree'):
+			return self.resolver.merge_contiguous_rules(iter(rules))
+
+	def test_merge_keeps_first_match_across_an_opposite_action(self):
+		rules = [Rule(tp_dst='80', actions='ALLOW'),
+			Rule(tp_dst='80-81', actions='DENY'), Rule(tp_dst='81', actions='ALLOW')]
+		merged = self.merge(rules)
+		self.assertEqual(len(merged), 3)
+		packets = [Rule(tp_dst=str(port)) for port in (80, 81, 82)]
+		self.assertEqual([first_match(merged, packet) for packet in packets], ['ALLOW', 'DENY', None])
+
+	def test_merged_neighbors_can_join_the_previous_rule(self):
+		# The first two intervals have a gap until the second joins the third.
+		rules = [Rule(nw_src='10.0.0.0/24', tp_dst='111-120', priority=9, actions='ALLOW'),
+			Rule(nw_src='10.0.0.0-10.0.0.255', tp_dst='100-105', priority=7, actions='ALLOW'),
+			Rule(nw_src='10.0.0.0/24', tp_dst='106-110', priority=5, actions='ALLOW'),
+			Rule(nw_src='10.0.0.0/24', tp_dst='118-125', priority=3, actions='ALLOW')]
+		original = [rule.__repr__('detail') for rule in rules]
+
+		merged = self.merge(rules)
+
+		self.assertEqual(len(merged), 1)
+		self.assertEqual((merged[0].tp_dst, merged[0].priority, merged[0].actions), ('100-125', 9, 'ALLOW'))
+		self.assertEqual(Rule.range_bounds('ip', merged[0].nw_src), Rule.range_bounds('ip', rules[0].nw_src))
+		self.assertEqual([rule.__repr__('detail') for rule in rules], original)
+
+	def test_pairs_with_a_gap_or_other_match_differences_stay_separate(self):
+		cases = [
+			('port gap', {'tp_dst': '80'}, {'tp_dst': '82'}),
+			('two fields', {'tp_src': '10', 'tp_dst': '80'}, {'tp_src': '11', 'tp_dst': '81'}),
+			('switch', {'switch': '1'}, {'switch': '2'}),
+			('switch and port', {'switch': '1', 'tp_dst': '80'}, {'switch': '2', 'tp_dst': '81'}),
+		]
+		for name, first, second in cases:
+			with self.subTest(name=name):
+				rules = [Rule(actions='ALLOW', **fields) for fields in (first, second)]
+				expected = [rule.__repr__('detail') for rule in rules]
+				self.assertEqual([rule.__repr__('detail') for rule in self.merge(rules)], expected)
+
+	def test_merge_preserves_rule_subclasses(self):
+		class TaggedRule(Rule):
+			_fields_ = [('tag', ctypes.c_int)]
+
+		first = TaggedRule(nw_src='192.0.2.1', tp_dst='80', actions='ALLOW')
+		second = TaggedRule(nw_src='192.0.2.1', tp_dst='81', actions='ALLOW')
+		first.tag, second.tag = 1, 2
+		ordinary = Rule(nw_src='192.0.2.1', tp_dst='80', actions='ALLOW')
+		packets = [Rule(nw_src=source, tp_dst=port) for source, port in [
+			('192.0.2.1', '80'), ('192.0.2.1', '81'), ('192.0.2.2', '80'),
+		]]
+		for rules in ((first, second), (ordinary, second), (second, ordinary)):
+			with self.subTest(rule_types=[type(rule).__name__ for rule in rules]):
+				merged = self.merge(rules)
+				self.assertEqual(len(merged), 2)
+				for actual, expected in zip(merged, rules):
+					self.assertIs(actual, expected)
+				self.assertEqual((first.tag, second.tag), (1, 2))
+				self.assertEqual([first_match(merged, packet) for packet in packets],
+					['ALLOW', 'ALLOW', None])
+
+	def test_first_match_is_preserved_across_an_address_and_port_grid(self):
+		rules = [Rule(nw_src=source, tp_dst=ports, actions=action) for source, ports, action in [
+			('10.0.0.1', '80-81', 'ALLOW'), ('10.0.0.2', '80-81', 'ALLOW'),
+			('10.0.0.2-10.0.0.3', '81-83', 'DENY'), ('10.0.0.1-10.0.0.3', '82-84', 'ALLOW'),
+			('10.0.0.1-10.0.0.3', '84-86', 'ALLOW'), ('10.0.0.2', '87', 'DENY'),
+		]]
+		merged = self.merge(rules)
+		self.assertLess(len(merged), len(rules))
+		for host, port in itertools.product(range(5), range(79, 89)):
+			with self.subTest(host=host, port=port):
+				packet = Rule(nw_src='10.0.0.%d' % host, tp_dst=str(port))
+				self.assertEqual(first_match(merged, packet), first_match(rules, packet))
+
+	def test_plotted_trees_record_rule_positions(self):
+		rules = [Rule(tp_dst='80', actions='ALLOW'), Rule(tp_dst='81', actions='ALLOW'),
+			Rule(tp_dst='80-81', actions='DENY'), Rule(tp_dst='80', actions='ALLOW')]
+		positions = []
+
+		def capture_positions(*args, **kwargs):
+			tree = self.resolver.tree
+			positions.append(sorted(position for node, data in tree.nodes(data=True)
+				if tree.out_degree(node) == 0 for position in data['rule_positions']))
+
+		with mock.patch.object(self.resolver, 'plot_firewall_rule_tree', side_effect=capture_positions):
+			self.resolver.merge_contiguous_rules(rules)
+
+		self.assertEqual(positions, [[1, 2, 3, 4], [1, 2, 3]])
+
+	def test_merge_accepts_an_existing_construct_rule_tree_override(self):
+		plot_arguments = []
+
+		class CustomResolver(AnomalyResolver):
+			def construct_rule_tree(self, rule_list, plot=True):
+				plot_arguments.append(plot)
+				super().construct_rule_tree(rule_list, plot=plot)
+
+		resolver = CustomResolver(log_level='CRITICAL')
+		self.addCleanup(resolver.resolver_logger.handlers.clear)
+		rules = [Rule(tp_dst='80', actions='ALLOW'), Rule(tp_dst='81', actions='ALLOW')]
+		with mock.patch.object(resolver, 'plot_firewall_rule_tree') as plot:
+			merged = resolver.merge_contiguous_rules(rules)
+
+		self.assertEqual(plot_arguments, [False, False])
+		self.assertEqual(plot.call_count, 2)
+		self.assertEqual([rule.tp_dst for rule in merged], ['80-81'])
+		self.assertEqual(list(nx.get_node_attributes(resolver.tree, 'rule_positions').values()), [[1]])
 
 
 class ParserTests(unittest.TestCase):

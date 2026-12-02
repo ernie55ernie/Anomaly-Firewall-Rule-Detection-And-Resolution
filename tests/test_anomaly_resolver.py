@@ -24,6 +24,13 @@ def first_match(rules, packet):
 	return None
 
 
+def split_chain_rules(last_ingress):
+	rules = [Rule(in_port=str(ingress), tp_dst='80-81', actions='DENY')
+		for ingress in range(2, last_ingress + 1)]
+	rules.append(Rule(in_port=f'1-{last_ingress + 1}', tp_dst='81', actions='ALLOW'))
+	return rules
+
+
 def detection_reports(test, resolver, rules):
 	with test.assertLogs(resolver.resolver_logger, 'INFO') as logs:
 		resolver.detect_anomalies(rules)
@@ -1023,6 +1030,23 @@ class ResolveTests(unittest.TestCase):
 	# insert() never builds a list with two rules covering the same packets, but
 	# resolve() must not rely on that: Rule.__eq__ ignores the action.
 
+	class RecordingResolver(AnomalyResolver):
+		def __init__(self):
+			super().__init__(log_level='CRITICAL')
+			self.calls = []
+
+		def insert(self, rule, rules):
+			self.calls.append('insert')
+			return super().insert(rule, rules)
+
+		def resolve(self, rule, subset_rule, rules):
+			self.calls.append('resolve')
+			return super().resolve(rule, subset_rule, rules)
+
+		def split(self, rule, subset_rule, attribute, rules):
+			self.calls.append('split')
+			return super().split(rule, subset_rule, attribute, rules)
+
 	def setUp(self):
 		self.resolver = AnomalyResolver(log_level='CRITICAL')
 
@@ -1050,28 +1074,24 @@ class ResolveTests(unittest.TestCase):
 		self.assertEqual(sum(rule is existing for rule in rules), 1)
 
 	def test_resolution_calls_overridden_insertion_hooks(self):
-		calls = []
-
-		class RecordingResolver(AnomalyResolver):
-			def insert(self, rule, rules):
-				calls.append('insert')
-				return super().insert(rule, rules)
-
-			def resolve(self, rule, subset_rule, rules):
-				calls.append('resolve')
-				return super().resolve(rule, subset_rule, rules)
-
-			def split(self, rule, subset_rule, attribute, rules):
-				calls.append('split')
-				return super().split(rule, subset_rule, attribute, rules)
-
-		resolver = RecordingResolver(log_level='CRITICAL')
+		resolver = self.RecordingResolver()
 		self.addCleanup(resolver.resolver_logger.handlers.clear)
 		rules = [Rule(tp_dst='80-90', actions='DENY'), Rule(tp_dst='85-100', actions='ALLOW')]
 		resolved = resolver.resolve_anomalies(rules)
-		self.assertEqual(calls, ['insert', 'insert', 'resolve', 'split', 'insert', 'insert', 'insert'])
+		self.assertEqual(resolver.calls, ['insert', 'insert', 'resolve', 'split', 'insert', 'insert', 'insert'])
 		self.assertEqual([first_match(resolved, Rule(tp_dst=port))
 			for port in ('80', '85', '100', '101')], ['DENY', 'DENY', 'ALLOW', None])
+
+	def test_split_chain_through_overridden_insertion_hooks(self):
+		resolver = self.RecordingResolver()
+		self.addCleanup(resolver.resolver_logger.handlers.clear)
+		resolved = resolver.resolve_anomalies(split_chain_rules(91))
+		self.assertGreater(resolver.calls.count('split'), 1)
+		for ingress, port, action in [('2', '80', 'DENY'), ('91', '81', 'DENY'),
+				('92', '81', 'ALLOW'), ('93', '81', None)]:
+			with self.subTest(ingress=ingress, port=port):
+				packet = Rule(in_port=ingress, tp_dst=port)
+				self.assertEqual(first_match(resolved, packet), action)
 
 	def test_directly_assigned_ipv6_is_not_rewritten_as_ipv4(self):
 		# Splitting '::5-::a' against '::8-::f' through integer bounds gave
@@ -1184,11 +1204,7 @@ class ConflictResolutionTests(unittest.TestCase):
 		# Issue #50: each split leaves an ALLOW piece that overlaps the next
 		# ingress-specific rule. Reinserting these pieces nested over 1,000 calls.
 		last_ingress = 351
-		rules = [Rule(in_port=str(ingress), tp_dst='80-81', actions='DENY')
-			for ingress in range(2, last_ingress + 1)]
-		rules.append(Rule(in_port=f'1-{last_ingress + 1}', tp_dst='81', actions='ALLOW'))
-
-		resolved = self.resolver.resolve_anomalies(rules)
+		resolved = self.resolver.resolve_anomalies(split_chain_rules(last_ingress))
 		cases = [(2, 80, 'DENY'), (2, 81, 'DENY'), (last_ingress, 81, 'DENY'),
 			(1, 81, 'ALLOW'), (last_ingress + 1, 81, 'ALLOW'), (1, 80, None),
 			(last_ingress + 2, 81, None)]

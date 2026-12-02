@@ -1049,6 +1049,30 @@ class ResolveTests(unittest.TestCase):
 		self.assertEqual(sum(rule is twin for rule in rules), 1)
 		self.assertEqual(sum(rule is existing for rule in rules), 1)
 
+	def test_resolution_calls_overridden_insertion_hooks(self):
+		calls = []
+
+		class RecordingResolver(AnomalyResolver):
+			def insert(self, rule, rules):
+				calls.append('insert')
+				return super().insert(rule, rules)
+
+			def resolve(self, rule, subset_rule, rules):
+				calls.append('resolve')
+				return super().resolve(rule, subset_rule, rules)
+
+			def split(self, rule, subset_rule, attribute, rules):
+				calls.append('split')
+				return super().split(rule, subset_rule, attribute, rules)
+
+		resolver = RecordingResolver(log_level='CRITICAL')
+		self.addCleanup(resolver.resolver_logger.handlers.clear)
+		rules = [Rule(tp_dst='80-90', actions='DENY'), Rule(tp_dst='85-100', actions='ALLOW')]
+		resolved = resolver.resolve_anomalies(rules)
+		self.assertEqual(calls, ['insert', 'insert', 'resolve', 'split', 'insert', 'insert', 'insert'])
+		self.assertEqual([first_match(resolved, Rule(tp_dst=port))
+			for port in ('80', '85', '100', '101')], ['DENY', 'DENY', 'ALLOW', None])
+
 	def test_directly_assigned_ipv6_is_not_rewritten_as_ipv4(self):
 		# Splitting '::5-::a' against '::8-::f' through integer bounds gave
 		# 0.0.0.5-0.0.0.7, 0.0.0.11-0.0.0.15 and 0.0.0.8-0.0.0.10: other hosts,
@@ -1155,6 +1179,23 @@ class ConflictResolutionTests(unittest.TestCase):
 			Rule(nw_src='10.0.0.5', nw_dst='10.0.1.0/24', tp_dst='80', actions='ALLOW')]
 		self.assertEqual(self.decisions(rules, [('10.0.0.5', '10.0.1.10', '80'),
 			('10.0.0.5', '10.0.1.100', '80')]), ['DENY', 'DENY'])
+
+	def test_deep_split_chain_preserves_first_match_decisions(self):
+		# Issue #50: each split leaves an ALLOW piece that overlaps the next
+		# ingress-specific rule. Reinserting these pieces nested over 1,000 calls.
+		last_ingress = 351
+		rules = [Rule(in_port=str(ingress), tp_dst='80-81', actions='DENY')
+			for ingress in range(2, last_ingress + 1)]
+		rules.append(Rule(in_port=f'1-{last_ingress + 1}', tp_dst='81', actions='ALLOW'))
+
+		resolved = self.resolver.resolve_anomalies(rules)
+		cases = [(2, 80, 'DENY'), (2, 81, 'DENY'), (last_ingress, 81, 'DENY'),
+			(1, 81, 'ALLOW'), (last_ingress + 1, 81, 'ALLOW'), (1, 80, None),
+			(last_ingress + 2, 81, None)]
+		for ingress, destination, action in cases:
+			with self.subTest(ingress=ingress, destination=destination):
+				packet = Rule(in_port=str(ingress), tp_dst=str(destination))
+				self.assertEqual(first_match(resolved, packet), action)
 
 	def test_piece_inside_a_correlated_rule_is_denied(self):
 		# The first rule's piece for 10.0.1.1 lies inside the third rule, but

@@ -17,16 +17,18 @@ Firewall rules define the security policy for network traffic. Any error can com
 
 ## Usage
 ```
-usage: main.py [-h] [--path PATH] [--detect] [--resolve] [--merge]
+usage: main.py [-h] [--path PATH] [--detect | --resolve | --merge]
+               [--plot-dir PLOT_DIR]
 
 Anomaly Firewall Rule Detection and Resolution
 
-optional arguments:
-  -h, --help   show this help message and exit
-  --path PATH  path of firewall rules file
-  --detect     detect anomaly firewall rule
-  --resolve    resolve anomaly firewall rule
-  --merge      merge contiguous firewall rule
+options:
+  -h, --help           show this help message and exit
+  --path PATH          path of firewall rules file
+  --detect             detect anomaly firewall rule
+  --resolve            resolve anomaly firewall rule
+  --merge              merge contiguous firewall rule
+  --plot-dir PLOT_DIR  directory for --merge plots (default: img)
 ```
 - Install dependency
 ```
@@ -44,10 +46,11 @@ python main.py --path rules/example_rules_1 --detect
 ```
 python main.py --path rules/example_rules_1 --resolve
 ```
-- This will perform rule merging
+- Merge the rules and save `firewall_rule_tree.png` and `merged_tree.png` to a separate directory.
 ```
-python main.py --path rules/example_rules_2 --merge
+python main.py --path rules/example_rules_2 --merge --plot-dir merge-plots
 ```
+Merge checks both output paths for a conflict with the input policy before writing either plot.
 
 ## Relation Between Two Rules
 
@@ -174,14 +177,14 @@ None are open. Fixed since the audit:
 ### Low
 - The rule priority is parsed but ignored: file order decides, whereas in Ryu the higher priority wins. Resolved rules keep duplicate priorities.
 - Results appear only as INFO log lines. `main.py` discards the return value, and merging only produces PNG images.
-- Running `--merge` or `python anomaly_resolver.py` from the repository root overwrites the committed images in `img/`.
+- Running `--merge` with the default plot directory or running `python anomaly_resolver.py` from the repository root overwrites the committed images in `img/`. Use `--plot-dir` to save CLI plots elsewhere.
 - `main.py` prints a raw traceback for a missing file or a parse error.
 - `Rule` subclasses `ctypes.Structure`. Assigning an int to a string field (`rule.tp_dst = 80`) crashes the interpreter, and rules can't be copied, pickled or put in sets.
 - Switch and VLAN IDs are compared as given. `'1'` and `'0000000000000001'` are different switches, and only the exact `'all'` means every switch or VLAN.
 - A rules file with a UTF-8 BOM is rejected.
 - Plotting switches the global matplotlib backend and uses a predictable shared temp directory.
 - `requirements.txt` needs Python 3.11 or later, which isn't documented, and lists `pydot`, which is never used.
-- This README: the Usage block is out of date, the Ryu firewall link in [Relation Between Two Rules](#relation-between-two-rules) is broken, and the blog post link returns 404.
+- This README: the Ryu firewall link in [Relation Between Two Rules](#relation-between-two-rules) is broken, and the blog post link returns 404.
 - `utils.hierarchy_pos` is licensed CC BY-SA (it comes from Stack Overflow), while the repository is licensed CC BY 4.0.
 
 ## Task List

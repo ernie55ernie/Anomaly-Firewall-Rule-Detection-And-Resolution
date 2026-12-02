@@ -621,9 +621,12 @@ class Rule(ctypes.Structure):
 
 class AnomalyResolver:
 
-	# TODO support for
-	# dl_src, dl_dst, dl_type, ipv6_src, ipv6_dst, multiple protocol
-	attr_list = ['direction', 'nw_proto', 'nw_src', 'tp_src', 'nw_dst', 'tp_dst', 'actions', 'None']
+	# Every match field appears before the action and the terminal node.
+	attr_list = [
+		'direction', 'nw_proto', 'switch', 'vlan', 'dl_type', 'dl_src', 'dl_dst',
+		'in_port', 'nw_src', 'ipv6_src', 'tp_src', 'nw_dst', 'ipv6_dst', 'tp_dst',
+		'actions', 'None',
+	]
 	attr_dict = {}
 	# Fields that resolution can't split, each with the value that stands for
 	# every value: 'all switches except 1' isn't a rule. Each combination of
@@ -1122,10 +1125,11 @@ class AnomalyResolver:
 			for node, positions in nx.get_node_attributes(tree, 'rule_positions').items():
 				labels[node] = ', '.join(f'#{position}' for position in positions)
 		nx.draw(tree, pos, labels=labels, with_labels = True)
-		nx.draw_networkx_edge_labels(tree, 
-			pos, 
-			rotate = False,
-			edge_labels = nx.get_edge_attributes(tree, 'range'))
+		edge_labels = nx.get_edge_attributes(tree, 'range')
+		for edge, value in edge_labels.items():
+			if tree.nodes[edge[0]].get('attr') in ('switch', 'vlan'):
+				edge_labels[edge] = repr(value)
+		nx.draw_networkx_edge_labels(tree, pos, rotate=False, edge_labels=edge_labels)
 		figure.savefig(file_name)
 		plt.close(figure)
 
@@ -1187,8 +1191,12 @@ class AnomalyResolver:
 				continue
 			# Sort by bounds, then spelling, then subtree, never by node names,
 			# which depend on insertion order.
-			members = sorted((Rule.range_bounds(kind, edges[edge]['range']),
-				edges[edge]['range'], self.subtree_paths(edge[1]), edge) for edge in group)
+			members = sorted((
+				Rule.range_bounds(kind, edges[edge]['range']),
+				edges[edge]['range'],
+				tuple(map(self._path_sort_key, self.subtree_paths(edge[1]))),
+				edge,
+			) for edge in group)
 			# Each interval: the members it joins and its end so far.
 			intervals = list()
 			for member in members:
@@ -1240,6 +1248,12 @@ class AnomalyResolver:
 		return frozenset((tree.edges[edge]['range'],) + path
 			for edge in edges for path in self.subtree_signature(edge[1]))
 
+	@staticmethod
+	def _path_sort_key(path):
+		# Switch and VLAN values can be None or strings. Keep their original
+		# values on the edges and order None before any string.
+		return tuple((value is not None, value) for value in path)
+
 	def subtree_paths(self, node):
 		'''
 		Every rule below node, as a sorted tuple of range tuples, repeats kept
@@ -1248,8 +1262,9 @@ class AnomalyResolver:
 		edges = list(tree.edges([node]))
 		if not edges:
 			return ((),)
-		return tuple(sorted((tree.edges[edge]['range'],) + path
-			for edge in edges for path in self.subtree_paths(edge[1])))
+		paths = ((tree.edges[edge]['range'],) + path
+			for edge in edges for path in self.subtree_paths(edge[1]))
+		return tuple(sorted(paths, key=self._path_sort_key))
 
 if __name__ == '__main__':
 

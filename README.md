@@ -4,7 +4,7 @@ This is an implementation of the [paper](https://link.springer.com/chapter/10.10
 Firewall rules define the security policy for network traffic. Any error can compromise the system security by letting unwanted traffic pass or blocking desired traffic.
 
 > [!WARNING]
-> Resolution applies the policy described below rather than keeping the input's first-match decisions, so a specific rule can override a broader one listed before it. Merging is a separate step: `--merge` works on the rules as given, whether or not they have been resolved, so a completed merge doesn't mean the rules are free of anomalies. Review resolved and merged rules before using them. See [Known Issues](#known-issues).
+> Resolution can change first-match decisions when a specific rule overrides a broader rule listed earlier. `--merge` preserves first-match decisions in the supplied rule order. Review the rules and check for anomalies before deploying a policy. See [Known Issues](#known-issues).
 
 - [Usage](#usage)
 - [Relation Between Two Rules](#relation-between-two-rules)
@@ -142,12 +142,14 @@ In code, `Rule()` also takes an Ethernet type in `dl_type` (`ARP`, `IPv4` or `IP
 5. <IN, TCP, 202.80.169.29-63, 484, 129.110.96.100-164, 100-127, ACCEPT>
 6. <IN, TCP, 202.80.169.64-110, 483-484, 129.110.96.64-164, 100-127, ACCEPT>
 ```
-From this rules list, we can generate the tree:
+The unmerged rule tree shows the six input rules.
 ![Tree generated from the example rules list](https://raw.githubusercontent.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/master/img/firewall_rule_tree.png)
-On this tree, the merge function is run and the result of the merged tree:
+The merged tree shows the single rule produced by joining those ranges.
 ![Result of merged tree](https://raw.githubusercontent.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/master/img/merged_tree.png)
 
-At each node, the paper merges two sibling edges when their ranges are exactly contiguous and their subtrees are equal. This implementation extends that rule: sibling edges whose subtrees hold the same rules are joined wherever their ranges overlap or touch, and each group becomes the smallest set of disjoint ranges that covers it. Siblings leading to different rules are never joined. Joining overlapping ranges this way doesn't change which packets each action applies to, and it makes the merged rules depend only on the rules themselves, not on the order they were inserted in or on duplicate or overlapping ranges.
+The merge checks adjacent rules in policy order. It joins a pair when both rules have the same action and differ only in one range that overlaps or touches. The replacement covers exactly the packets matched by the pair and takes its place in the list. Checking the replacement against its neighbors can join several rules in succession.
+
+`AnomalyResolver.merge_contiguous_rules()` returns the merged rules in first-match order. The generated plots label leaves with rule positions starting at 1 in each list.
 
 ## Known Issues
 An audit of commit `67b819b` found the problems below. Each one was reproduced by running the code. The critical and high ones are tracked as GitHub issues, each with repro steps and a suggested fix.
@@ -160,23 +162,22 @@ None are open. Fixed since the audit:
 - [#4](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/4) (Critical): resolution decides each piece from the original rules that contain it, so a piece can no longer override the reject decision on a correlated overlap. Resolution also works on copies, so the caller's rules are no longer changed.
 - [#5](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/5) (Critical): merging compares the full set of rules below two sibling edges, including children that share a range, so it no longer drops a rule.
 - [#6](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/6) (High): rules are split on their attributes in a fixed order, so resolving gives the same rules on every run instead of depending on `PYTHONHASHSEED`.
-- [#7](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/7) (High): merging groups sibling edges whose subtrees hold the same rules and joins their ranges wherever they overlap or touch, so it no longer raises `KeyError` at nodes with three or more children. The merged rules depend only on the rules themselves, not on the order they were inserted in.
+- [#7](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/7) (High): grouping sibling edges before joining their ranges fixed a `KeyError` at nodes with three or more children.
 - [#8](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/8) (High): `Rule.contiguous` compares integer bounds, so it no longer raises `IndexError` on ANY or on ranges that end at 255.255.255.255, and it gives the same answer in either argument order. Merging stopped calling it in #7's fix, so `--merge` already no longer crashed.
 - [#10](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/10) (High): port and address checks compare the first and last value of each range instead of building sets of values, where `*` meant 65,536 ports. Building the rule tree reads each edge directly instead of copying every edge at each step. On rules like those in the issue, detecting anomalies in 100 rules takes about 0.06 s instead of 16 s, and building the tree for 400 rules about 0.02 s instead of 15 s.
 
 ### Medium
 - `detect_anomalies` ignores rule order. A specific rule placed before a general one is reported as shadowing, although the paper calls that generalization, not an anomaly. The function also returns nothing.
-- `--merge` runs on unresolved rules, but the rule tree ignores order, so the merged result may not match any ordering of the input.
 - The parser ignores text after `>`, so a second rule on the same line is lost.
-- The rule tree compares ranges as text, so `x.x.x.0/24` and `x.x.x.0-x.x.x.255` never merge.
-- The rule tree ignores `switch`, `vlan`, `in_port`, `dl_type`, `dl_src`, `dl_dst`, `ipv6_src` and `ipv6_dst`. So `--merge` treats rules built in code that differ only in these fields as the same. Parsed rules never set them.
+- Plots can show equivalent ranges as separate branches when their labels differ, such as `x.x.x.0/24` and `x.x.x.0-x.x.x.255`.
+- Plot paths omit `switch`, `vlan`, `in_port`, `dl_type`, `dl_src`, `dl_dst`, `ipv6_src` and `ipv6_dst`. Rules that differ only in these fields share a plotted path. The ordered merge checks these fields. [#46](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/46)
 - Resolution copies every rule for `all`, and every rule for any MAC address, into each switch, VLAN and MAC address that some rule names, even rules that overlap nothing specific to it. `example_rules_1` plus 10 switch-specific and 10 VLAN-specific host rules resolves to 511 rules in 2.2 s ([#33](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/33)).
 - Each `AnomalyResolver` gets a logger named after `id(self)`. Python reuses ids, so handlers pile up and later instances log every line several times.
 - `python -m unittest` run from the repository root finds 0 tests (use `python -m unittest discover -s tests`). Resolution, merging and input checking are tested. Detection is tested for its redundancy reports, and for shadowing and correlation across switches; its other reports have no tests.
 
 ### Low
 - The rule priority is parsed but ignored: file order decides, whereas in Ryu the higher priority wins. Resolved rules keep duplicate priorities.
-- Results appear only as INFO log lines. `main.py` discards the return value, and merging only produces PNG images.
+- The CLI reports detection and resolution in INFO logs and writes merge results as PNG images.
 - Running `--merge` with the default plot directory or running `python anomaly_resolver.py` from the repository root overwrites the committed images in `img/`. Use `--plot-dir` to save CLI plots elsewhere.
 - `main.py` prints a raw traceback for a missing file or a parse error.
 - `Rule` subclasses `ctypes.Structure`. Assigning an int to a string field (`rule.tp_dst = 80`) crashes the interpreter, and rules can't be copied, pickled or put in sets.

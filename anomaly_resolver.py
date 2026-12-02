@@ -1016,12 +1016,62 @@ class AnomalyResolver:
 	
 	def merge_contiguous_rules(self, rule_list, *, rule_tree_path = DEFAULT_RULE_TREE_PATH,
 			merged_tree_path = DEFAULT_MERGED_TREE_PATH):
-		self.construct_rule_tree(rule_list, plot=False)
+		'''Return the merged policy in first-match order and plot both rule lists.'''
+		original_rules = list(rule_list)
+		merged_rules = []
+		for rule in original_rules:
+			# Each join replaces two neighbors with their exact union at the
+			# same position. The replacement may also join its new predecessor.
+			while merged_rules:
+				joined = self._merge_rule_pair(merged_rules[-1], rule)
+				if joined is None:
+					break
+				merged_rules.pop()
+				rule = joined
+			merged_rules.append(rule)
+
+		self.construct_rule_tree(original_rules, plot=False, record_rule_positions=True)
 		self.plot_firewall_rule_tree(file_name = rule_tree_path)
-		self.merge(self.get_rule_tree_root())
+		self.construct_rule_tree(merged_rules, plot=False, record_rule_positions=True)
 		self.plot_firewall_rule_tree(file_name = merged_tree_path)
+		return merged_rules
+
+	@staticmethod
+	def _merge_rule_pair(first, second):
+		'''Join adjacent rules with a common action and one mergeable range.'''
+		if first.actions != second.actions:
+			return None
+		range_fields = first.find_attribute_set(second)
+		for field, _ in Rule._fields_:
+			if field in ('priority', 'actions') or field in range_fields:
+				continue
+			if getattr(first, field) != getattr(second, field):
+				return None
+
+		union = None
+		for field in range_fields:
+			first_value = getattr(first, field)
+			second_value = getattr(second, field)
+			kind = Rule._range_type(field, first_value, second_value)
+			first_bounds = Rule.range_bounds(kind, first_value)
+			second_bounds = Rule.range_bounds(kind, second_value)
+			if first_bounds == second_bounds:
+				continue
+			first_start, first_end = first_bounds
+			second_start, second_end = second_bounds
+			if union is not None or max(first_start, second_start) > min(first_end, second_end) + 1:
+				return None
+			union = (field, kind, min(first_start, second_start), max(first_end, second_end))
+		if union is None:
+			return None
+
+		field, kind, start, end = union
+		joined = Rule()
+		joined.set_fields(first)
+		setattr(joined, field, Rule.bounds_range(kind, start, end))
+		return joined
 		
-	def construct_rule_tree(self, rule_list, plot=True):
+	def construct_rule_tree(self, rule_list, plot=True, *, record_rule_positions=False):
 		'''
 		'''
 		self.attr_dict = {key: 0 for key in self.attr_list}
@@ -1030,8 +1080,10 @@ class AnomalyResolver:
 		self.attr_dict[attr] = self.attr_dict[attr] + 1
 		root_node = str(self.attr_dict[attr]) + '. ' + attr
 		self.tree.add_node(root_node, attr = attr)
-		for rule in rule_list:
-			self.tree_insert(root_node, rule)
+		for position, rule in enumerate(rule_list, start=1):
+			leaf = self.tree_insert(root_node, rule)
+			if record_rule_positions:
+				self.tree.nodes[leaf].setdefault('rule_positions', []).append(position)
 		if plot:
 			self.plot_firewall_rule_tree()
 		self.resolver_logger.debug('Nodes %s', list(self.tree.nodes()))
@@ -1061,7 +1113,10 @@ class AnomalyResolver:
 		figure = plt.figure(figsize = (16, 16))
 		tree = self.tree
 		pos = hierarchy_pos(tree)
-		nx.draw(tree, pos, with_labels = True)
+		labels = {node: node for node in tree}
+		for node, positions in nx.get_node_attributes(tree, 'rule_positions').items():
+			labels[node] = ', '.join(f'#{position}' for position in positions)
+		nx.draw(tree, pos, labels=labels, with_labels = True)
 		nx.draw_networkx_edge_labels(tree, 
 			pos, 
 			rotate = False,
@@ -1071,7 +1126,7 @@ class AnomalyResolver:
 
 	def tree_insert(self, node, rule):
 		'''
-		Inserts rule r into the node n of the rule tree
+		Insert the rule below node and return the leaf for its path.
 		'''
 		tree = self.tree
 		attr_list = self.attr_list
@@ -1082,20 +1137,18 @@ class AnomalyResolver:
 		for snode in tree.successors(node):
 			edge_range = tree.edges[node, snode]['range']
 			if rule.get_attribute_range(attr, format = 'string') == edge_range:
-				self.tree_insert(snode, rule)
-				return
+				return self.tree_insert(snode, rule)
 		idx = attr_list.index(attr) + 1
 		if idx >= len(attr_list):
-			return
-		else:
-			next_attr = attr_list[idx]
-			attr_dict[next_attr] = attr_dict[next_attr] + 1
-			next_node = str(attr_dict[next_attr]) + ('. ' + next_attr if next_attr != 'None' else '')
+			return node
+		next_attr = attr_list[idx]
+		attr_dict[next_attr] = attr_dict[next_attr] + 1
+		next_node = str(attr_dict[next_attr]) + ('. ' + next_attr if next_attr != 'None' else '')
 		tree.add_node(next_node, attr = next_attr)
 		tree.add_edge(node, next_node, range = rule.get_attribute_range(attr, format = 'string'))
 		if next_attr == 'None':
-			return
-		self.tree_insert(next_node, rule)
+			return next_node
+		return self.tree_insert(next_node, rule)
 
 	def merge(self, n):
 		'''
@@ -1107,10 +1160,8 @@ class AnomalyResolver:
 			join the ranges that overlap or are contiguous into intervals
 			keep one edge per interval, with the interval as its range
 		'''
-		# The paper merges exactly contiguous ranges. Joining overlapping ranges
-		# too is still safe, because edges in a group lead to the same rules,
-		# and it makes the result depend only on the rules: not on the order
-		# they were inserted in, nor on duplicate or overlapping spellings.
+		# This tree operation preserves the set of reachable actions. Ordered
+		# policies are merged by merge_contiguous_rules before tree construction.
 		tree = self.tree
 		edges = tree.edges()
 		attribute = tree.nodes[n]['attr']

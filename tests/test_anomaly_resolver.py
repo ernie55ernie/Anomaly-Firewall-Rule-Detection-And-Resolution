@@ -270,6 +270,24 @@ class RuleHelperTests(unittest.TestCase):
 							check(other, value)
 
 
+def rule_tree_paths(resolver):
+	tree = resolver.tree
+	pending = [(resolver.get_rule_tree_root(), {})]
+	while pending:
+		node, path = pending.pop()
+		children = tree[node]
+		if not children:
+			yield node, path
+			continue
+		field = tree.nodes[node]['attr']
+		for child, edge in children.items():
+			pending.append((child, dict(path, **{field: edge['range']})))
+
+
+def rule_path_fields(rule):
+	return {field: getattr(rule, field) for field, _ in Rule._fields_ if field != 'priority'}
+
+
 class MergeTests(unittest.TestCase):
 	# Trees are built with plot=False so the README images in img/ are not
 	# overwritten.
@@ -281,18 +299,8 @@ class MergeTests(unittest.TestCase):
 		self.resolver.resolver_logger.handlers.clear()
 
 	def paths(self):
-		# One list of edge ranges per root-to-leaf path, that is, per rule.
-		tree = self.resolver.tree
-		result = list()
-		pending = [(self.resolver.get_rule_tree_root(), [])]
-		while pending:
-			node, ranges = pending.pop()
-			edges = list(tree.edges([node]))
-			if not edges:
-				result.append(ranges)
-			for edge in edges:
-				pending.append((edge[1], ranges + [tree.edges[edge]['range']]))
-		return sorted(result)
+		return sorted((path for _, path in rule_tree_paths(self.resolver)),
+			key=lambda path: tuple((value is not None, value) for value in path.values()))
 
 	def merge(self, rules):
 		self.resolver.construct_rule_tree(rules, plot=False)
@@ -309,21 +317,19 @@ class MergeTests(unittest.TestCase):
 				rules.append(Rule(nw_src=source, tp_src=ports, nw_dst=destination, tp_dst='80', actions=action))
 		return rules
 
-	ISSUE_5_MERGED = [
-		['IN', 'TCP', '10.0.0.1', '1-10', '10.0.1.1', '80', 'ALLOW'],
-		['IN', 'TCP', '10.0.0.1', '1-10', '10.0.1.2', '80', 'ALLOW'],
-		['IN', 'TCP', '10.0.0.2', '1-10', '10.0.1.2', '80', 'ALLOW'],
-		['IN', 'TCP', '10.0.0.2', '1-10', '10.0.1.3', '80', 'DENY'],
-	]
-
 	def test_rules_below_siblings_with_the_same_range_are_kept(self):
 		# Issue #5: merging 1-5 and 6-10 left two 1-10 edges below each source,
 		# the sources were then taken as equal, and the DENY rule was dropped.
 		# With a half range listed first, merge() also used to raise KeyError
 		# (#7), so every insertion order is checked.
+		expected = [rule_path_fields(Rule(nw_src=source, tp_src='1-10', nw_dst=destination,
+			tp_dst='80', actions=action)) for source, destination, action in [
+			('10.0.0.1', '10.0.1.1', 'ALLOW'), ('10.0.0.1', '10.0.1.2', 'ALLOW'),
+			('10.0.0.2', '10.0.1.2', 'ALLOW'), ('10.0.0.2', '10.0.1.3', 'DENY'),
+		]]
 		for order in itertools.permutations(range(3)):
 			with self.subTest(order=order):
-				self.assertEqual(self.merge(self.issue_5_rules(order)), self.ISSUE_5_MERGED)
+				self.assertEqual(self.merge(self.issue_5_rules(order)), expected)
 
 	def port_rules(self, ports, actions=None):
 		# Rules that differ only in their destination port and, if given, action.
@@ -333,7 +339,7 @@ class MergeTests(unittest.TestCase):
 	def test_a_merge_at_a_node_with_three_children_does_not_raise(self):
 		# Issue #7: the pairs at a node were listed once, so after 22 and 23
 		# merged, the pair (23, 443) named a removed edge and raised KeyError.
-		self.assertEqual([path[5] for path in self.merge(self.port_rules(['22', '23', '443']))],
+		self.assertEqual([path['tp_dst'] for path in self.merge(self.port_rules(['22', '23', '443']))],
 			['22-23', '443'])
 
 	def test_overlapping_ranges_merge_to_one_range_in_any_order(self):
@@ -341,7 +347,7 @@ class MergeTests(unittest.TestCase):
 		# 6-8, or 1-8 and 6-10, depending on the insertion order.
 		for ports in itertools.permutations(['1-5', '6-10', '6-8']):
 			with self.subTest(order=ports):
-				self.assertEqual([path[5] for path in self.merge(self.port_rules(ports))], ['1-10'])
+				self.assertEqual([path['tp_dst'] for path in self.merge(self.port_rules(ports))], ['1-10'])
 
 	def test_sibling_ranges_join_when_they_overlap_or_touch_and_lead_to_the_same_rules(self):
 		cases = [
@@ -353,15 +359,16 @@ class MergeTests(unittest.TestCase):
 		]
 		for name, ports, actions, expected in cases:
 			with self.subTest(name):
-				self.assertEqual([path[5] for path in self.merge(self.port_rules(ports, actions))], expected)
+				self.assertEqual([path['tp_dst'] for path in self.merge(self.port_rules(ports, actions))], expected)
 
 	def test_duplicate_ranges_collapse_to_one_rule(self):
 		# Two spellings of the same addresses, and a merged 1-10 next to an
 		# existing 1-10, each leave exactly one rule.
 		spellings = [Rule(nw_src=source, tp_dst='80', actions='ALLOW')
 			for source in ['10.0.0.0/24', '10.0.0.0-10.0.0.255']]
-		self.assertEqual(self.merge(spellings), [['IN', 'TCP', '10.0.0.0-10.0.0.255', '*', '*', '80', 'ALLOW']])
-		self.assertEqual([path[5] for path in self.merge(self.port_rules(['1-10', '1-5', '6-10']))], ['1-10'])
+		expected = Rule(nw_src='10.0.0.0-10.0.0.255', tp_dst='80', actions='ALLOW')
+		self.assertEqual(self.merge(spellings), [rule_path_fields(expected)])
+		self.assertEqual([path['tp_dst'] for path in self.merge(self.port_rules(['1-10', '1-5', '6-10']))], ['1-10'])
 
 	def test_sources_holding_the_same_rules_merge_whatever_their_order(self):
 		# Each source's ranges now join into the same 1-10, so the sources
@@ -370,14 +377,15 @@ class MergeTests(unittest.TestCase):
 			for port in ['1-5', '6-10', '6-8']]
 		rules += [Rule(nw_src='10.0.0.2', tp_src='80', nw_dst='2.2.2.2', tp_dst=port, actions='ALLOW')
 			for port in ['1-5', '6-8', '6-10']]
-		self.assertEqual(self.merge(rules), [['IN', 'TCP', '10.0.0.1-10.0.0.2', '80', '2.2.2.2', '1-10', 'ALLOW']])
+		expected = Rule(nw_src='10.0.0.1-10.0.0.2', tp_src='80', nw_dst='2.2.2.2', tp_dst='1-10', actions='ALLOW')
+		self.assertEqual(self.merge(rules), [rule_path_fields(expected)])
 
 	def test_contiguous_ranges_merge_fully_in_any_order(self):
 		# A widened range can become contiguous with a sibling that was already
 		# compared, so merging repeats until nothing more merges.
 		for ports in itertools.permutations(['100-110', '111-120', '121-130']):
 			with self.subTest(order=ports):
-				self.assertEqual([path[5] for path in self.merge(self.port_rules(ports))], ['100-130'])
+				self.assertEqual([path['tp_dst'] for path in self.merge(self.port_rules(ports))], ['100-130'])
 
 	def hand_built_tree(self, subtrees):
 		# A root edge for each node, and below it one (range, action) path per child.
@@ -413,11 +421,10 @@ class MergeTests(unittest.TestCase):
 		rules = [Rule(nw_src='10.0.0.1', tp_src=ports, nw_dst='10.0.1.1', tp_dst='80', actions='ALLOW')
 			for ports in ['1-10', '1-5', '6-10']]
 		rules.append(Rule(nw_src='10.0.0.2', tp_src='1-10', nw_dst='10.0.1.1', tp_dst='80', actions='ALLOW'))
-		self.assertEqual(self.merge(rules),
-			[['IN', 'TCP', '10.0.0.1-10.0.0.2', '1-10', '10.0.1.1', '80', 'ALLOW']])
+		expected = Rule(nw_src='10.0.0.1-10.0.0.2', tp_src='1-10', nw_dst='10.0.1.1', tp_dst='80', actions='ALLOW')
+		self.assertEqual(self.merge(rules), [rule_path_fields(expected)])
 
-	# Contiguous sibling values and their merged range. The action edge is
-	# four levels below the sources and one level below the ports.
+	# Contiguous sibling values and their merged range.
 	CONTIGUOUS_SIBLINGS = [('nw_src', ['10.0.0.1', '10.0.0.2'], '10.0.0.1-10.0.0.2'),
 		('tp_dst', ['80', '81'], '80-81')]
 
@@ -433,17 +440,24 @@ class MergeTests(unittest.TestCase):
 		for field, values, _ in self.CONTIGUOUS_SIBLINGS:
 			with self.subTest(field=field):
 				paths = self.merge(self.sibling_rules(field, values, ['ALLOW', 'DENY']))
-				index = ['direction', 'nw_proto', 'nw_src', 'tp_src', 'nw_dst', 'tp_dst'].index(field)
-				self.assertEqual([(path[index], path[-1]) for path in paths],
+				self.assertEqual([(path[field], path['actions']) for path in paths],
 					[(values[0], 'ALLOW'), (values[1], 'DENY')])
 
 	def test_contiguous_siblings_with_the_same_action_merge(self):
 		for field, values, merged in self.CONTIGUOUS_SIBLINGS:
 			with self.subTest(field=field):
 				paths = self.merge(self.sibling_rules(field, values, ['ALLOW', 'ALLOW']))
-				expected = dict({'nw_src': '10.0.0.1', 'tp_dst': '80'}, **{field: merged})
-				self.assertEqual(paths, [['IN', 'TCP', expected['nw_src'], '1-10', '10.0.1.1',
-					expected['tp_dst'], 'ALLOW']])
+				expected = self.sibling_rules(field, [merged], ['ALLOW'])[0]
+				self.assertEqual(paths, [rule_path_fields(expected)])
+
+	def test_subtree_paths_sort_none_before_named_scopes(self):
+		for field in ('switch', 'vlan'):
+			with self.subTest(field=field):
+				rules = [Rule(**{field: value}) for value in ('1', None)]
+				self.resolver.construct_rule_tree(rules, plot=False)
+				root = self.resolver.get_rule_tree_root()
+				paths = [dict(zip(self.resolver.attr_list, path)) for path in self.resolver.subtree_paths(root)]
+				self.assertEqual(paths, [rule_path_fields(rule) for rule in reversed(rules)])
 
 	def test_merging_keeps_every_rule_in_random_variants_of_issue_5(self):
 		# Each source gets a full tp_src range plus two halves that merge into
@@ -466,10 +480,10 @@ class MergeTests(unittest.TestCase):
 			expected = set((rule.nw_src, rule.nw_dst, rule.actions) for rule in rules)
 			merged = set()
 			for path in self.merge(rules):
-				addresses = Rule.ipstr2range(path[2])
+				addresses = Rule.ipstr2range(path['nw_src'])
 				for source in sources:
 					if Rule.ipstr2range(source)[0] in addresses:
-						merged.add((source, path[4], path[6]))
+						merged.add((source, path['nw_dst'], path['actions']))
 			self.assertEqual(merged, expected, '%s -> %s' % (rules, self.paths()))
 
 	# Values drawn from aligned pieces so that merges are common, plus
@@ -524,7 +538,7 @@ class MergeTests(unittest.TestCase):
 
 		def reachable():
 			# Each path's ranges as integer bounds, in the order of `order`.
-			paths = [([bounds(key, value) for key, value in zip(order, path[2:6])], path[6])
+			paths = [([bounds(key, path[key]) for key in order], path['actions'])
 				for path in self.paths()]
 			return dict((packet, set(action for ranges, action in paths
 				if all(low <= value <= high for value, (low, high) in zip(packet, ranges))))
@@ -627,13 +641,40 @@ class OrderedMergeTests(unittest.TestCase):
 
 		def capture_positions(*args, **kwargs):
 			tree = self.resolver.tree
-			positions.append(sorted(position for node, data in tree.nodes(data=True)
-				if tree.out_degree(node) == 0 for position in data['rule_positions']))
+			positions.append(sorted(tree.nodes[leaf]['rule_positions']
+				for leaf, _ in rule_tree_paths(self.resolver)))
 
 		with mock.patch.object(self.resolver, 'plot_firewall_rule_tree', side_effect=capture_positions):
 			self.resolver.merge_contiguous_rules(rules)
 
-		self.assertEqual(positions, [[1, 2, 3, 4], [1, 2, 3]])
+		self.assertEqual(positions, [[[1, 4], [2], [3]], [[1], [2], [3]]])
+
+	def test_both_plots_preserve_paths_for_rules_differing_in_one_match_field(self):
+		cases = [
+			('switch', ('1', '2'), {}),
+			('vlan', ('1', '2'), {}),
+			('in_port', ('1', '3'), {}),
+			('dl_type', ('IPv4', 'IPv6'), {}),
+			('dl_src', ('02:00:00:00:00:01', '02:00:00:00:00:02'), {}),
+			('dl_dst', ('02:00:00:00:00:01', '02:00:00:00:00:02'), {}),
+			('ipv6_src', ('2001:db8::1', '2001:db8::3'), {'dl_type': 'IPv6'}),
+			('ipv6_dst', ('2001:db8::1', '2001:db8::3'), {'dl_type': 'IPv6'}),
+		]
+		for field, values, common_fields in cases:
+			with self.subTest(field=field):
+				rules = [Rule(actions='ALLOW', **common_fields, **{field: value}) for value in values]
+				expected = {(position,): rule_path_fields(rule) for position, rule in enumerate(rules, start=1)}
+				plotted_paths = []
+
+				def capture_paths(*args, **kwargs):
+					tree = self.resolver.tree
+					plotted_paths.append({tuple(tree.nodes[leaf]['rule_positions']): path
+						for leaf, path in rule_tree_paths(self.resolver)})
+
+				with mock.patch.object(self.resolver, 'plot_firewall_rule_tree', side_effect=capture_paths):
+					self.resolver.merge_contiguous_rules(rules)
+
+				self.assertEqual(plotted_paths, [expected, expected])
 
 	def test_merge_accepts_an_existing_construct_rule_tree_override(self):
 		plot_arguments = []

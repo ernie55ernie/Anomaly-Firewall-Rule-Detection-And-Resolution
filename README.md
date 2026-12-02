@@ -142,14 +142,14 @@ In code, `Rule()` also takes an Ethernet type in `dl_type` (`ARP`, `IPv4` or `IP
 5. <IN, TCP, 202.80.169.29-63, 484, 129.110.96.100-164, 100-127, ACCEPT>
 6. <IN, TCP, 202.80.169.64-110, 483-484, 129.110.96.64-164, 100-127, ACCEPT>
 ```
-The unmerged rule tree shows the six input rules.
+The checked-in diagrams use the original tree layout. The first shows the six input rules.
 ![Tree generated from the example rules list](https://raw.githubusercontent.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/master/img/firewall_rule_tree.png)
 The merged tree shows the single rule produced by joining those ranges.
 ![Result of merged tree](https://raw.githubusercontent.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/master/img/merged_tree.png)
 
 The merge checks adjacent rules in policy order. It joins a pair when both rules have the same action and differ only in one range that overlaps or touches. The replacement covers exactly the packets matched by the pair and takes its place in the list. Checking the replacement against its neighbors can join several rules in succession.
 
-`AnomalyResolver.merge_contiguous_rules()` returns the merged rules in first-match order. The generated plots label leaves with rule positions starting at 1 in each list.
+`AnomalyResolver.merge_contiguous_rules()` returns the merged rules in first-match order. Paths in the generated plots show all match fields and the action, including the switch, VLAN, ingress port, Ethernet type, source and destination MAC addresses, and IPv6 addresses. Leaf labels show rule positions starting at 1 in each list. The `priority` field is rule metadata.
 
 ## Known Issues
 An audit of commit `67b819b` found the problems below. Each one was reproduced by running the code. The critical and high ones are tracked as GitHub issues, each with repro steps and a suggested fix.
@@ -170,7 +170,6 @@ None are open. Fixed since the audit:
 - `detect_anomalies` ignores rule order. A specific rule placed before a general one is reported as shadowing, although the paper calls that generalization, not an anomaly. The function also returns nothing.
 - The parser ignores text after `>`, so a second rule on the same line is lost.
 - Plots can show equivalent ranges as separate branches when their labels differ, such as `x.x.x.0/24` and `x.x.x.0-x.x.x.255`.
-- Plot paths omit `switch`, `vlan`, `in_port`, `dl_type`, `dl_src`, `dl_dst`, `ipv6_src` and `ipv6_dst`. Rules that differ only in these fields share a plotted path. The ordered merge checks these fields. [#46](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/46)
 - Resolution copies every rule for `all`, and every rule for any MAC address, into each switch, VLAN and MAC address that some rule names, even rules that overlap nothing specific to it. `example_rules_1` plus 10 switch-specific and 10 VLAN-specific host rules resolves to 511 rules in 2.2 s ([#33](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/33)).
 - Each `AnomalyResolver` gets a logger named after `id(self)`. Python reuses ids, so handlers pile up and later instances log every line several times.
 - `python -m unittest` run from the repository root finds 0 tests (use `python -m unittest discover -s tests`). Resolution, merging and input checking are tested. Detection is tested for its redundancy reports, and for shadowing and correlation across switches; its other reports have no tests.

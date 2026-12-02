@@ -5,12 +5,16 @@ import itertools
 import logging
 import os
 import tempfile
+from pathlib import Path
 
 from netaddr import IPSet, IPRange, IPNetwork, IPGlob, IPAddress
 from netaddr import AddrFormatError, valid_ipv4, valid_glob, glob_to_cidrs
 import networkx as nx
 
 from utils import hierarchy_pos
+
+DEFAULT_RULE_TREE_PATH = Path('img/firewall_rule_tree.png')
+DEFAULT_MERGED_TREE_PATH = Path('img/merged_tree.png')
 
 STRING_TYPE = ctypes.c_wchar_p
 # The default of an argument whose absence means something, so that an
@@ -1010,10 +1014,12 @@ class AnomalyResolver:
 		rule.set_attribute_range(attribute, common_start, common_end, 0)
 		subset_rule.set_attribute_range(attribute, common_start, common_end, 0)
 	
-	def merge_contiguous_rules(self, rule_list):
-		self.construct_rule_tree(rule_list)
+	def merge_contiguous_rules(self, rule_list, *, rule_tree_path = DEFAULT_RULE_TREE_PATH,
+			merged_tree_path = DEFAULT_MERGED_TREE_PATH):
+		self.construct_rule_tree(rule_list, plot=False)
+		self.plot_firewall_rule_tree(file_name = rule_tree_path)
 		self.merge(self.get_rule_tree_root())
-		self.plot_firewall_rule_tree(file_name = 'img/merged_tree.png')
+		self.plot_firewall_rule_tree(file_name = merged_tree_path)
 		
 	def construct_rule_tree(self, rule_list, plot=True):
 		'''
@@ -1039,7 +1045,7 @@ class AnomalyResolver:
 			return '1. ' + attr_list[0]
 		return None
 
-	def plot_firewall_rule_tree(self, file_name = 'img/firewall_rule_tree.png'):
+	def plot_firewall_rule_tree(self, file_name = DEFAULT_RULE_TREE_PATH):
 		mpl_config_dir = os.path.join(tempfile.gettempdir(), 'anomaly-resolver-mpl')
 		os.makedirs(mpl_config_dir, exist_ok=True)
 		os.environ.setdefault('MPLCONFIGDIR', mpl_config_dir)

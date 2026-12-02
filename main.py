@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 
 
 def build_parser():
@@ -31,6 +32,11 @@ def build_parser():
 		default=False,
 		help='merge contiguous firewall rule'
 	)
+	parser.add_argument(
+		'--plot-dir',
+		type=Path,
+		help='directory for --merge plots (default: img)'
+	)
 	return parser
 
 
@@ -42,13 +48,24 @@ def determine_action(args):
 	return 'detect'
 
 
+def paths_alias(first, second):
+	if first.resolve() == second.resolve():
+		return True
+	try:
+		return first.samefile(second)
+	except FileNotFoundError:
+		return False
+
+
 def main(argv=None):
 	parser = build_parser()
 	args = parser.parse_args(argv)
 
 	# Import the heavy runtime only after parsing so `--help` works without
 	# optional plotting dependencies being installed.
-	from anomaly_resolver import AnomalyResolver, SimpleRuleParser
+	from anomaly_resolver import (
+		AnomalyResolver, DEFAULT_MERGED_TREE_PATH, DEFAULT_RULE_TREE_PATH, SimpleRuleParser,
+	)
 
 	srp = SimpleRuleParser(args.path)
 	rules_list = srp.rules
@@ -60,7 +77,21 @@ def main(argv=None):
 	elif action == 'resolve':
 		resolver.resolve_anomalies(rules_list)
 	else:
-		resolver.merge_contiguous_rules(rules_list)
+		plot_dir = args.plot_dir or DEFAULT_RULE_TREE_PATH.parent
+		for path in (plot_dir, *plot_dir.parents):
+			if path.exists():
+				if not path.is_dir():
+					parser.error(f'--plot-dir must be a directory: {plot_dir}')
+				break
+		rule_tree_path = plot_dir / DEFAULT_RULE_TREE_PATH.name
+		merged_tree_path = plot_dir / DEFAULT_MERGED_TREE_PATH.name
+		input_path = Path(args.path)
+		for output_path in (rule_tree_path, merged_tree_path):
+			if paths_alias(output_path, input_path):
+				parser.error(f'merge plot output would overwrite the input policy: {output_path}')
+		resolver.merge_contiguous_rules(
+			rules_list, rule_tree_path=rule_tree_path, merged_tree_path=merged_tree_path,
+		)
 
 	return 0
 

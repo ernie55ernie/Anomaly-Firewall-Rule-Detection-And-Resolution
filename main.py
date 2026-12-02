@@ -78,8 +78,11 @@ def main(argv=None):
 		resolver.resolve_anomalies(rules_list)
 	else:
 		plot_dir = args.plot_dir or DEFAULT_RULE_TREE_PATH.parent
-		if plot_dir.exists() and not plot_dir.is_dir():
-			parser.error(f'--plot-dir must be a directory: {plot_dir}')
+		for path in (plot_dir, *plot_dir.parents):
+			if path.exists():
+				if not path.is_dir():
+					parser.error(f'--plot-dir must be a directory: {plot_dir}')
+				break
 		rule_tree_path = plot_dir / DEFAULT_RULE_TREE_PATH.name
 		merged_tree_path = plot_dir / DEFAULT_MERGED_TREE_PATH.name
 		input_path = Path(args.path)

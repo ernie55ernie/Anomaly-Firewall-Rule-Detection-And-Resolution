@@ -79,15 +79,17 @@ class MergeCommandTests(unittest.TestCase):
 			plot_file = root / 'plots'
 			plot_file.write_bytes(b'existing file')
 
-			result = self.run_merge(directory, policy, '--plot-dir', str(plot_file))
+			for plot_dir in (plot_file, plot_file / 'nested'):
+				with self.subTest(plot_dir=plot_dir):
+					result = self.run_merge(directory, policy, '--plot-dir', str(plot_dir))
 
-			self.assertEqual(result.returncode, 2, result.stderr)
-			self.assertIn('--plot-dir must be a directory', result.stderr)
-			self.assertIn(str(plot_file), result.stderr)
-			self.assertNotIn('Traceback', result.stderr)
-			self.assertEqual(policy.read_bytes(), self.POLICY)
-			self.assertEqual(plot_file.read_bytes(), b'existing file')
-			self.assertEqual(set(root.iterdir()), {policy, plot_file})
+					self.assertEqual(result.returncode, 2, result.stderr)
+					self.assertIn('--plot-dir must be a directory', result.stderr)
+					self.assertIn(str(plot_dir), result.stderr)
+					self.assertNotIn('Traceback', result.stderr)
+					self.assertEqual(policy.read_bytes(), self.POLICY)
+					self.assertEqual(plot_file.read_bytes(), b'existing file')
+					self.assertEqual(set(root.iterdir()), {policy, plot_file})
 
 	def test_merge_writes_both_pngs_to_the_selected_directory(self):
 		with TemporaryDirectory() as directory:

@@ -967,6 +967,28 @@ class DetectionTests(unittest.TestCase):
 		subnet = Rule(nw_src='10.0.0.0/24', tp_dst='80', actions='DENY')
 		self.assertEqual(self.redundancies([host, subnet]), [[str(host), str(subnet)]])
 
+	def test_generator_reports_the_same_redundancy_as_a_list(self):
+		host = Rule(nw_src='192.0.2.1', tp_dst='80', actions='ALLOW')
+		subnet = Rule(nw_src='192.0.2.0/24', tp_dst='80', actions='ALLOW')
+		rules = [host, subnet]
+		reports = self.redundancies(rules)
+		self.assertEqual(reports, [[str(host), str(subnet)]])
+		self.assertEqual(self.redundancies(rule for rule in rules), reports)
+
+	def test_detection_compares_each_pair_before_requesting_the_next(self):
+		rules = [Rule(switch=value) for value in ('1', '2', '3')]
+		combinations = itertools.combinations
+		with mock.patch.object(Rule, 'disjoint', return_value=True) as disjoint:
+			def pairs(items, size):
+				for index, pair in enumerate(combinations(items, size)):
+					self.assertEqual(disjoint.call_count, index)
+					yield pair
+
+			with mock.patch.object(itertools, 'combinations', side_effect=pairs):
+				self.resolver.detect_anomalies(rules)
+
+		self.assertEqual(disjoint.call_count, 3)
+
 	def test_later_rule_inside_an_earlier_rule_with_the_same_action_is_redundant(self):
 		# The host rule never matches, whatever lies in between.
 		subnet = Rule(nw_src='10.0.0.0/24', tp_dst='80', actions='DENY')

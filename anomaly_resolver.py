@@ -671,12 +671,13 @@ class AnomalyResolver:
 		self.resolver_logger.info('Start Anomaly Resolver')
 
 	def detect_anomalies(self, rules_list):
+		# Logging and indexed redundancy checks share a snapshot of the input.
+		rules_list = list(rules_list)
 		self.resolver_logger.info('Perform Detection\nRules list:\n\t' + \
 			'\n\t'.join(map(str, rules_list)))
 
-		combination_list = list(itertools.combinations(enumerate(rules_list), 2))
 		rule_redundant = dict()
-		for (index_0, rule_0), (_, rule_1) in combination_list:
+		for (index_0, rule_0), (_, rule_1) in itertools.combinations(enumerate(rules_list), 2):
 			if rule_0.disjoint(rule_1):
 				continue
 			if rule_0.issubset(rule_1) or rule_1.issubset(rule_0):

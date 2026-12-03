@@ -16,6 +16,9 @@ Firewall rules define the security policy for network traffic. Any error can com
 - [More about this program](#more-about-this-program)
 
 ## Usage
+
+Use Python 3.11 or later.
+
 ```
 usage: main.py [-h] [--path PATH] [--detect | --resolve | --merge]
                [--plot-dir PLOT_DIR]
@@ -30,10 +33,21 @@ options:
   --merge              merge contiguous firewall rule
   --plot-dir PLOT_DIR  directory for --merge plots (default: img)
 ```
-- Install dependency
+
+Install the dependencies.
+
+```bash
+python -m pip install -r requirements.txt
 ```
-pip install -r requirements.txt
+
+Run the full test suite from the repository root.
+
+```bash
+python -m unittest discover -s tests
 ```
+
+GitHub Actions runs this command on Python 3.11 and 3.12 for pushes and pull requests.
+
 - This will run the demo program
 ```
 python anomaly_resolver.py
@@ -178,7 +192,6 @@ None are open. Fixed since the audit:
 - Plots can show equivalent ranges as separate branches when their labels differ, such as `x.x.x.0/24` and `x.x.x.0-x.x.x.255`.
 - Resolution copies every rule for `all`, and every rule for any MAC address, into each switch, VLAN and MAC address that some rule names, even rules that overlap nothing specific to it. `example_rules_1` plus 10 switch-specific and 10 VLAN-specific host rules resolves to 511 rules in 2.2 s ([#33](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/33)).
 - Each `AnomalyResolver` gets a logger named after `id(self)`. Python reuses ids, so handlers pile up and later instances log every line several times.
-- `python -m unittest` run from the repository root finds 0 tests (use `python -m unittest discover -s tests`). Resolution, merging and input checking are tested. Detection is tested for its redundancy reports, and for shadowing and correlation across switches; its other reports have no tests.
 
 ### Low
 - The rule priority is parsed but ignored: file order decides, whereas in Ryu the higher priority wins. Resolved rules keep duplicate priorities.
@@ -189,7 +202,7 @@ None are open. Fixed since the audit:
 - Switch and VLAN IDs are compared as given. `'1'` and `'0000000000000001'` are different switches, and only the exact `'all'` means every switch or VLAN.
 - A rules file with a UTF-8 BOM is rejected.
 - Plotting switches the global matplotlib backend and uses a predictable shared temp directory.
-- `requirements.txt` needs Python 3.11 or later, which isn't documented, and lists `pydot`, which is never used.
+- `requirements.txt` lists `pydot`, which the project does not use.
 - This README: the Ryu firewall link in [Relation Between Two Rules](#relation-between-two-rules) is broken, and the blog post link returns 404.
 - `utils.hierarchy_pos` is licensed CC BY-SA (it comes from Stack Overflow), while the repository is licensed CC BY 4.0.
 

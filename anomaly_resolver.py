@@ -4,6 +4,7 @@ import ctypes
 import itertools
 import logging
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -41,28 +42,19 @@ class SimpleRuleParser(RuleParser):
 				line = raw_line.strip()
 				if not line or line.startswith('#'):
 					continue
-				if '.' not in line or '<' not in line or '>' not in line:
-					raise ValueError(
-						'Invalid rule format on line %d: %s' % (line_number, raw_line.rstrip())
-					)
-				priority = line[:line.find('.')].strip()
-				if not (priority.isascii() and priority.isdecimal()):
-					raise ValueError(
-						'Invalid priority on line %d: %s' % (line_number, raw_line.rstrip())
-					)
-				priority = int(priority)
-				rule_start = line.find('<')
-				rule_end = line.find('>')
-				rule_string = line[rule_start + 1:rule_end]
-				# Strip around each field only. Whitespace inside a field is left in
-				# place so it is rejected rather than joining two tokens into one.
-				fields = [field.strip() for field in rule_string.split(',')]
-				if len(fields) != 7:
-					raise ValueError(
-						'Expected 7 rule fields on line %d, got %d: %s'
-						% (line_number, len(fields), raw_line.rstrip())
-					)
 				try:
+					priority_text, dot, body = line.partition('.')
+					match = re.fullmatch(r'<([^<>]*)>', body.strip())
+					if not dot or match is None:
+						raise ValueError('Invalid rule format')
+					priority_text = priority_text.strip()
+					if not (priority_text.isascii() and priority_text.isdecimal()):
+						raise ValueError('Invalid priority')
+					priority = int(priority_text)
+					# Whitespace within a field stays intact for validation.
+					fields = [field.strip() for field in match[1].split(',')]
+					if len(fields) != 7:
+						raise ValueError('Expected 7 rule fields, got %d' % len(fields))
 					# The file has no Ethernet type, and its addresses are IPv4.
 					# ICMPv6 alone decides the family, since it runs over IPv6
 					# only: without addresses the line is an IPv6 rule, and with
@@ -79,7 +71,7 @@ class SimpleRuleParser(RuleParser):
 						actions = fields[6])
 				except ValueError as exc:
 					raise ValueError(
-						'%s on line %d: %s' % (exc, line_number, raw_line.rstrip())
+						'%s on line %d of %s: %s' % (exc, line_number, file_name, raw_line.rstrip())
 					) from exc
 				self.rules.append(rule)
 

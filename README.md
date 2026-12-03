@@ -82,8 +82,13 @@ In Python, `resolve_anomalies()` returns a list-compatible `ResolvedPolicy` in f
 
 ## Illustrative Example of the Resolve Algorithm
 
-Firewall rules are expected in the following format:
-- priority. <direction, protocol, source IP, source port, destination IP, destination port, action>
+Write one complete rule per line using this format.
+
+```text
+priority. <direction, protocol, source IP, source port, destination IP, destination port, action>
+```
+
+The parser skips blank lines and whole-line `#` comments. Spaces and tabs around the priority, delimiters, and fields are allowed. The parser rejects extra text between the period and `<` or after `>`.
 
 Accepted values, which are case-insensitive ASCII with no whitespace inside:
 - direction: `IN` or `OUT`
@@ -92,7 +97,7 @@ Accepted values, which are case-insensitive ASCII with no whitespace inside:
 - port: `ANY` or `*`, a port (`80`) or a range (`1000-2000`), within 0-65535. This project treats the port fields as TCP and UDP transport ports: ICMP and ICMPv6 type and code aren't represented through them. So on an `ICMP` or `ICMPv6` line the ports must not constrain the rule. `ANY`, `*` or `0-65535` are accepted, and any specific port or range is rejected.
 - action: `ACCEPT` or `ALLOW`, `REJECT` or `DENY`
 
-Any other value is rejected with an error that names the line.
+Rule validation errors report the input file path and line number.
 ```
 1. <IN, TCP, 129.110.96.117, ANY, ANY, 80, REJECT>
 2. <IN, TCP, 129.110.96.*, ANY, ANY, 80, ACCEPT>
@@ -170,7 +175,6 @@ None are open. Fixed since the audit:
 
 ### Medium
 - `detect_anomalies` reports its findings only through logs.
-- The parser ignores text after `>`, so a second rule on the same line is lost.
 - Plots can show equivalent ranges as separate branches when their labels differ, such as `x.x.x.0/24` and `x.x.x.0-x.x.x.255`.
 - Resolution copies every rule for `all`, and every rule for any MAC address, into each switch, VLAN and MAC address that some rule names, even rules that overlap nothing specific to it. `example_rules_1` plus 10 switch-specific and 10 VLAN-specific host rules resolves to 511 rules in 2.2 s ([#33](https://github.com/ernie55ernie/Anomaly-Firewall-Rule-Detection-And-Resolution/issues/33)).
 - Each `AnomalyResolver` gets a logger named after `id(self)`. Python reuses ids, so handlers pile up and later instances log every line several times.
@@ -180,7 +184,7 @@ None are open. Fixed since the audit:
 - The rule priority is parsed but ignored: file order decides, whereas in Ryu the higher priority wins. Resolved rules keep duplicate priorities.
 - The CLI reports detection and resolution in INFO logs and writes merge results as PNG images.
 - Running `--merge` with the default plot directory or running `python anomaly_resolver.py` from the repository root overwrites the committed images in `img/`. Use `--plot-dir` to save CLI plots elsewhere.
-- `main.py` prints a raw traceback for a missing file or a parse error.
+- `main.py` prints a raw traceback for a missing file.
 - `Rule` subclasses `ctypes.Structure`. Assigning an int to a string field (`rule.tp_dst = 80`) crashes the interpreter, and rules can't be copied, pickled or put in sets.
 - Switch and VLAN IDs are compared as given. `'1'` and `'0000000000000001'` are different switches, and only the exact `'all'` means every switch or VLAN.
 - A rules file with a UTF-8 BOM is rejected.

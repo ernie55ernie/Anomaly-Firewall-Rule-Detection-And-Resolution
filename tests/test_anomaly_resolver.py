@@ -737,31 +737,42 @@ class OrderedMergeTests(unittest.TestCase):
 class ParserTests(unittest.TestCase):
 
 	def test_parser_skips_comments_and_blank_lines(self):
-		with tempfile.NamedTemporaryFile('w', delete=False) as handle:
-			handle.write('# comment\n')
-			handle.write('\n')
-			handle.write('1. <IN, TCP, ANY, ANY, ANY, 80, REJECT>\n')
-			path = handle.name
-		self.addCleanup(os.remove, path)
+		rules = self.parse('\t# comment with < and >', ' \t ',
+			'1. <IN, TCP, ANY, ANY, ANY, 80, REJECT>')
+		self.assertEqual(len(rules), 1)
 
-		parsed = SimpleRuleParser(path)
-		self.assertEqual(len(parsed.rules), 1)
-
-	def parse(self, *lines):
+	def write_policy(self, *lines):
 		with tempfile.NamedTemporaryFile('w', delete=False, encoding='utf-8') as handle:
 			handle.write(''.join(line + '\n' for line in lines))
 			path = handle.name
 		self.addCleanup(os.remove, path)
-		return SimpleRuleParser(path).rules
+		return path
+
+	def parse(self, *lines):
+		return SimpleRuleParser(self.write_policy(*lines)).rules
+
+	def test_rule_line_rejects_extra_content_and_malformed_brackets(self):
+		body = '<IN, TCP, ANY, ANY, ANY, 80, REJECT>'
+		for line in (f'2. stray text {body}', f'2. {body} trailing text',
+				f'2. {body} 3. {body}', f'2. {body} # inline comment',
+				f'2. <{body}>', f'2. {body[:-1]}', f'2. {body}>'):
+			with self.subTest(line=line):
+				path = self.write_policy('# comment', '', f'1. {body}', line)
+				with self.assertRaises(ValueError) as error:
+					SimpleRuleParser(path)
+				self.assertIn('Invalid rule format on line 4', str(error.exception))
+				self.assertIn(path, str(error.exception))
 
 	def test_invalid_value_names_the_line(self):
+		path = self.write_policy('1. <IN, TCP, ANY, ANY, ANY, 80, REJECT>',
+			'2. <IN, TCP, 129.110.96.300, ANY, 129.110.96.80, 22, ACCEPT>')
 		with self.assertRaises(ValueError) as error:
-			self.parse('1. <IN, TCP, ANY, ANY, ANY, 80, REJECT>',
-				'2. <IN, TCP, 129.110.96.300, ANY, 129.110.96.80, 22, ACCEPT>')
+			SimpleRuleParser(path)
 		self.assertIn("Invalid IPv4 value '129.110.96.300' on line 2", str(error.exception))
+		self.assertIn(path, str(error.exception))
 
 	def test_tab_separated_fields_are_parsed(self):
-		rules = self.parse('1.\t<IN,\tUDP,\t10.0.0.1,\tANY,\tANY,\t53,\tACCEPT>')
+		rules = self.parse('\t1\t.\t<IN,\tUDP,\t10.0.0.1,\tANY,\tANY,\t53,\tACCEPT>\t')
 		self.assertEqual(str(rules[0]), '<IN, UDP, 10.0.0.1, *, *, 53, ALLOW>')
 
 	def test_whitespace_inside_a_field_is_rejected(self):

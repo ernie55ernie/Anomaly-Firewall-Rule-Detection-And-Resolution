@@ -24,6 +24,27 @@ class MainParserTests(unittest.TestCase):
 		with self.assertRaises(SystemExit):
 			parser.parse_args(['--detect', '--resolve'])
 
+	def test_cli_rejects_two_rules_on_one_line_before_detection(self):
+		with TemporaryDirectory() as directory:
+			policy = Path(directory) / 'firewall policy'
+			policy.write_text(
+				'# Example policy\n'
+				'1. <IN, TCP, ANY, ANY, ANY, 80, ALLOW>\n'
+				'2. <IN, TCP, ANY, ANY, ANY, 81, ALLOW> '
+				'3. <IN, TCP, ANY, ANY, ANY, 82, DENY>\n',
+				encoding='utf-8',
+			)
+			result = subprocess.run(
+				[sys.executable, main.__file__, '--detect', '--path', str(policy)],
+				cwd=directory, capture_output=True, text=True, timeout=60,
+			)
+
+		self.assertEqual(result.returncode, 2, result.stderr)
+		self.assertIn('Invalid rule format on line 3', result.stderr)
+		self.assertIn(str(policy), result.stderr)
+		self.assertNotIn('Traceback', result.stderr)
+		self.assertNotIn('Start Anomaly Resolver', result.stderr)
+
 
 class MergeCommandTests(unittest.TestCase):
 	POLICY = b'1. <IN, TCP, ANY, ANY, ANY, 80, ALLOW>\n'

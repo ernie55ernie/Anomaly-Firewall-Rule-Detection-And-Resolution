@@ -67,8 +67,10 @@ def main(argv=None):
 		AnomalyResolver, DEFAULT_MERGED_TREE_PATH, DEFAULT_RULE_TREE_PATH, SimpleRuleParser,
 	)
 
-	srp = SimpleRuleParser(args.path)
-	rules_list = srp.rules
+	try:
+		rules_list = SimpleRuleParser(args.path).rules
+	except ValueError as exc:
+		parser.error(str(exc))
 	resolver = AnomalyResolver()
 	action = determine_action(args)
 
